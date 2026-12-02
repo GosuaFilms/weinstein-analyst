@@ -125,3 +125,6 @@ verify_jwt = false
 
 [functions.breakout-alerts]
 verify_jwt = false
+
+[functions.instagram-daily]
+verify_jwt = false

@@ -6,18 +6,22 @@
 //   3. Diffs with yesterday → detects NEW entries and EXITS
 //   4. Sends a Telegram summary if there are changes
 //
-// Auth: requires header x-cron-secret OR a valid user JWT (for manual triggers).
+// Auth: header x-cron-secret → the full daily run (snapshots, public pages, track
+// record, Telegram). A signed-in user on a paid plan (the panel's "Actualizar"
+// button) only refreshes today's Stage 2 list: it never touches the track record,
+// the public pages, the breakouts or the Telegram channel, and is throttled.
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { handleCors, jsonResponse } from '../_shared/cors.ts';
 import { requireUser } from '../_shared/auth.ts';
+import { requirePaidPlan } from '../_shared/quota.ts';
 import { getTechnicalSnapshot } from '../_shared/marketData.ts';
 import { classifyStage } from '../_shared/weinstein.ts';
 import { INDICES } from '../_shared/indices.ts';
 import { sectorEtfOf } from '../_shared/sectors.ts';
 import { breadthByIndex } from '../_shared/breadth.ts';
 import { detectBreakout, weekStart, FAIL_BUFFER } from '../_shared/breakouts.ts';
-import { trySendTelegram } from '../_shared/telegram.ts';
+import { trySendTelegram, notifyAdmin } from '../_shared/telegram.ts';
 import {
   stepTrackRecord, saveSignals, symbolCloseOn, daysBetween, isFriday, MAX_GAP_DAYS,
   type ScanRow, type TrackSignal,
@@ -27,6 +31,10 @@ import {
 
 // Indices to scan every day (Venture plan + shared cache: all of them fit in one run)
 const DAILY_INDICES = ['IBEX35', 'SP100', 'NASDAQ50', 'DAX40', 'CAC40', 'FTSE100', 'EUROSTOXX50'];
+
+// Manual refreshes (panel button) are shared by all users: at most one every 30 min
+const MANUAL_REFRESH_MIN = 30;
+const MANUAL_REFRESH_KEY = 'stage2:manual-refresh';
 
 // ─── Concurrency helper ───────────────────────────────────────────────────────
 
@@ -243,17 +251,21 @@ Deno.serve(async (req) => {
   const cors = handleCors(req);
   if (cors) return cors;
 
-  // Auth: cron secret or a valid user JWT
+  // Auth: cron secret (full run) or a valid user JWT (data refresh only)
   const cronSecret     = Deno.env.get('CRON_SECRET');
   const providedSecret = req.headers.get('x-cron-secret');
-  if (!cronSecret || providedSecret !== cronSecret) {
+  const isCron = !!cronSecret && providedSecret === cronSecret;
+  let manualUserId: string | null = null;
+  if (!isCron) {
     const authed = await requireUser(req);
     if (authed instanceof Response) return authed;
+    manualUserId = authed.id;
   }
 
   // Cron-only diagnostic: which bot is configured and what the channel id points to
   const body = await req.clone().json().catch(() => ({})) as { diagnose?: string };
   if (body.diagnose === 'telegram') {
+    if (!isCron) return jsonResponse({ error: 'forbidden' }, 403);
     const token = Deno.env.get('TELEGRAM_BOT_TOKEN') ?? '';
     const chat  = Deno.env.get('TELEGRAM_CHANNEL_ID') || Deno.env.get('TELEGRAM_CHAT_ID') || '';
     const tg = (method: string, params = '') =>
@@ -277,7 +289,7 @@ Deno.serve(async (req) => {
 
   // Cron-only, read-only: classify one index with the current rules (no writes)
   if ((body as { action?: string }).action === 'classify') {
-    if (!cronSecret || providedSecret !== cronSecret) return jsonResponse({ error: 'forbidden' }, 403);
+    if (!isCron) return jsonResponse({ error: 'forbidden' }, 403);
     const idx = INDICES[(body as { index?: string }).index ?? 'IBEX35'];
     if (!idx) return jsonResponse({ error: 'unknown index' }, 400);
     const out = await pooledMap(idx.tickers, 8, async (t: string) => {
@@ -297,14 +309,14 @@ Deno.serve(async (req) => {
 
   // Cron-only: rebuild the track record by replaying the stored scans
   if ((body as { action?: string; from?: string }).action === 'backfill_track') {
-    if (!cronSecret || providedSecret !== cronSecret) return jsonResponse({ error: 'forbidden' }, 403);
+    if (!isCron) return jsonResponse({ error: 'forbidden' }, 403);
     return jsonResponse(await backfillTrack(supabase, (body as { from?: string }).from ?? '2026-10-13'));
   }
 
   // Cron-only: refresh the public stock pages without the Telegram post or the
   // track record (uses cached bars up to `max_age_min`, default 24 h)
   if ((body as { action?: string }).action === 'pages_only') {
-    if (!cronSecret || providedSecret !== cronSecret) return jsonResponse({ error: 'forbidden' }, 403);
+    if (!isCron) return jsonResponse({ error: 'forbidden' }, 403);
     const b = body as { date?: string; max_age_min?: number };
     for (const indexId of DAILY_INDICES) {
       try { await scanIndexStage2(indexId, b.max_age_min ?? 24 * 60); } catch (e) { console.error(`[pages_only] ${indexId}:`, e); }
@@ -314,28 +326,56 @@ Deno.serve(async (req) => {
 
   const today = new Date().toISOString().slice(0, 10); // YYYY-MM-DD
 
+  // Manual refresh: paid plans only, not at weekends, and throttled for everyone
+  if (!isCron) {
+    const notPaid = await requirePaidPlan(manualUserId!);
+    if (notPaid) return notPaid;
+    const weekday = new Date().getUTCDay();
+    if (weekday === 0 || weekday === 6) return jsonResponse({ ok: true, skipped: 'market closed' });
+    const { data: last } = await supabase.from('market_cache').select('fetched_at').eq('key', MANUAL_REFRESH_KEY).maybeSingle();
+    if (last && Date.now() - new Date(last.fetched_at).getTime() < MANUAL_REFRESH_MIN * 60_000) {
+      return jsonResponse({ ok: true, skipped: 'recent refresh', last_refresh: last.fetched_at });
+    }
+    await supabase.from('market_cache').upsert({
+      key: MANUAL_REFRESH_KEY, payload: { by: manualUserId }, fetched_at: new Date().toISOString(),
+    });
+  }
+
   try {
     // ── 1. Scan indices sequentially, saving after each one ──────────────────
     // Sequential (not parallel) to avoid timeouts on free-tier edge functions.
     // Results are saved to DB after each index so partial progress is kept.
     console.log(`[stage2-daily] scanning ${DAILY_INDICES.length} indices for ${today}…`);
     const allStage2: ReturnType<typeof scanIndexStage2> extends Promise<infer T> ? T : never[] = [];
+    const failedIndices: string[] = [];
     for (const indexId of DAILY_INDICES) {
       try {
         console.log(`[stage2-daily] scanning ${indexId}…`);
         const rows = await scanIndexStage2(indexId);
         if (rows.length > 0) {
           const toSave = rows.map(r => ({ ...r, scan_date: today }));
-          await supabase.from('stage2_snapshots').upsert(toSave, { onConflict: 'scan_date,index_id,symbol' });
+          const { error: saveErr } = await supabase.from('stage2_snapshots').upsert(toSave, { onConflict: 'scan_date,index_id,symbol' });
+          if (saveErr) throw new Error(saveErr.message);
+          // An earlier run today (manual refresh) may have left stocks that are no longer Stage 2
+          const keep = rows.map((r) => `"${r.symbol.replace(/["\\]/g, '')}"`).join(',');
+          const { error: delErr } = await supabase.from('stage2_snapshots').delete()
+            .eq('scan_date', today).eq('index_id', indexId).not('symbol', 'in', `(${keep})`);
+          if (delErr) console.error(`[stage2-daily] ${indexId} cleanup failed:`, delErr.message);
           console.log(`[stage2-daily] ${indexId}: ${rows.length} Stage 2 stocks saved`);
         }
         allStage2.push(...rows);
       } catch (e) {
+        failedIndices.push(indexId);
         console.error(`[stage2-daily] ${indexId} failed:`, e);
       }
     }
 
     console.log(`[stage2-daily] total Stage 2 stocks found: ${allStage2.length}`);
+
+    // A manual refresh stops here: only today's Stage 2 list was updated
+    if (!isCron) {
+      return jsonResponse({ ok: true, manual: true, date: today, total: allStage2.length, failed_indices: failedIndices });
+    }
 
     // ── 2. Public stock pages (every stock, any stage) ───────────────────────
     try {
@@ -420,9 +460,18 @@ Deno.serve(async (req) => {
       if (sent.ok) await supabase.from('market_cache').upsert({ key: sentKey, payload: { sent_at: new Date().toISOString() } });
     }
 
+    // Tell the owner when the nightly run did not go clean
+    const problems: string[] = [];
+    if (failedIndices.length) problems.push(`índices sin escanear: ${failedIndices.join(', ')}`);
+    if (scannedPrices.size === 0) problems.push('no se obtuvo ningún precio (¿proveedor de datos caído?)');
+    if (track && typeof track === 'object' && 'error' in track) problems.push(`track record: ${(track as { error: string }).error}`);
+    if (telegram.startsWith('failed')) problems.push(`canal de Telegram: ${telegram}`);
+    if (problems.length) await notifyAdmin(`⚠️ <b>Alpha Stage · escaneo diario ${today}</b>\n${problems.join('\n')}`);
+
     return jsonResponse({
       ok:          true,
       date:        today,
+      failed_indices: failedIndices,
       total:       allStage2.length,
       new_entries: newEntries.length,
       exits:       exits.length,
@@ -433,6 +482,7 @@ Deno.serve(async (req) => {
     });
   } catch (err) {
     console.error('[stage2-daily] error:', err);
+    if (isCron) await notifyAdmin(`🛑 <b>Alpha Stage · el escaneo diario ${today} ha fallado</b>\n${String(err).slice(0, 300)}`);
     return jsonResponse({ error: String(err) }, 500);
   }
 });

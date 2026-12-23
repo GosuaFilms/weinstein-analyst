@@ -4,6 +4,7 @@
 
 import { handleCors, corsHeaders } from '../_shared/cors.ts';
 import { requireUser } from '../_shared/auth.ts';
+import { checkChatQuota } from '../_shared/quota.ts';
 import { generateStream, MODEL_CHAT, type AnthropicMessage } from '../_shared/anthropic.ts';
 import { getTechnicalSnapshot } from '../_shared/marketData.ts';
 import { classifyStage } from '../_shared/weinstein.ts';
@@ -15,12 +16,28 @@ interface GeminiMessage {
   parts: Array<{ text: string }>;
 }
 
+// Caps on what one request may send to the model: the history comes from the
+// browser, so without them a single call could carry an arbitrarily large bill.
+const MAX_MESSAGE_CHARS = 4000;
+const MAX_HISTORY_MESSAGES = 20;
+
 function toAnthropicHistory(history: GeminiMessage[], userMessage: string): AnthropicMessage[] {
-  const messages: AnthropicMessage[] = history.map((msg) => ({
-    role: msg.role === 'model' ? 'assistant' : 'user',
-    content: msg.parts.map((p) => p.text).join(''),
-  }));
-  messages.push({ role: 'user', content: userMessage });
+  const recent = (Array.isArray(history) ? history : []).slice(-MAX_HISTORY_MESSAGES);
+  const messages: AnthropicMessage[] = [];
+  for (const msg of recent) {
+    const role = msg?.role === 'model' ? 'assistant' : 'user';
+    const content = (Array.isArray(msg?.parts) ? msg.parts : [])
+      .map((p) => (typeof p?.text === 'string' ? p.text : '')).join('').slice(0, MAX_MESSAGE_CHARS);
+    if (!content.trim()) continue;
+    // The API wants the conversation to open with the user and to alternate
+    if (messages.length === 0 && role === 'assistant') continue;
+    const last = messages[messages.length - 1];
+    if (last && last.role === role) last.content = `${last.content as string}\n\n${content}`;
+    else messages.push({ role, content });
+  }
+  const last = messages[messages.length - 1];
+  if (last && last.role === 'user') last.content = `${last.content as string}\n\n${userMessage}`;
+  else messages.push({ role: 'user', content: userMessage });
   return messages;
 }
 
@@ -172,15 +189,23 @@ Deno.serve(async (req) => {
   const authed = await requireUser(req);
   if (authed instanceof Response) return authed;
 
+  const overQuota = await checkChatQuota(authed.id);
+  if (overQuota) return overQuota;
+
   const encoder = new TextEncoder();
 
   try {
-    const { history, userMessage, context, language } = await req.json() as {
+    const { history, userMessage: rawMessage, context, language } = await req.json() as {
       history: GeminiMessage[];
       userMessage: string;
       context?: Record<string, unknown>;
       language: 'es' | 'en';
     };
+    const userMessage = typeof rawMessage === 'string' ? rawMessage.trim().slice(0, MAX_MESSAGE_CHARS) : '';
+    if (!userMessage) {
+      return new Response(JSON.stringify({ error: 'Mensaje vacío.' }) + '\n',
+        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/x-ndjson' } });
+    }
 
     const langName = language === 'es' ? 'Spanish' : 'English';
 

@@ -36,8 +36,13 @@ export interface AnthropicRequest {
   system?: string;
   messages: AnthropicMessage[];
   model?: string;    // Default: MODEL_ANALYSIS
-  maxTokens?: number; // Default: 4096
+  maxTokens?: number; // Default: DEFAULT_MAX_TOKENS
+  allowTruncated?: boolean; // Free text that is still useful when cut (default: a cut answer is an error)
 }
+
+// Room for the full JSON analysis. With 4096 a long answer could be cut in the
+// middle and fail to parse; the model stops by itself well before this.
+const DEFAULT_MAX_TOKENS = 8192;
 
 // ─── Cliente ───────────────────────────────────────────────────────────────
 
@@ -70,12 +75,16 @@ async function postMessages(body: Record<string, unknown>): Promise<Response> {
 export async function generate(req: AnthropicRequest): Promise<string> {
   const body: Record<string, unknown> = {
     model: req.model ?? MODEL_ANALYSIS,
-    max_tokens: req.maxTokens ?? 4096,
+    max_tokens: req.maxTokens ?? DEFAULT_MAX_TOKENS,
     messages: req.messages,
   };
   if (req.system) body.system = req.system;
 
   const json = await (await postMessages(body)).json();
+  // A cut-off answer is not an answer: say so instead of failing later on half a JSON
+  if (json?.stop_reason === 'max_tokens' && !req.allowTruncated) {
+    throw new Error('La respuesta del modelo se cortó por longitud. Inténtalo de nuevo.');
+  }
   // Join every text block — don't assume content[0] is text
   const text = ((json?.content ?? []) as Array<{ type: string; text?: string }>)
     .filter(b => b.type === 'text' && b.text)
@@ -92,7 +101,7 @@ export async function generate(req: AnthropicRequest): Promise<string> {
 export async function generateStream(req: AnthropicRequest): Promise<Response> {
   const body: Record<string, unknown> = {
     model: req.model ?? MODEL_ANALYSIS,
-    max_tokens: req.maxTokens ?? 4096,
+    max_tokens: req.maxTokens ?? DEFAULT_MAX_TOKENS,
     messages: req.messages,
     stream: true,
   };

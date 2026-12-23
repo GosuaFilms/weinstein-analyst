@@ -6,6 +6,7 @@
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { handleCors, jsonResponse } from '../_shared/cors.ts';
+import { requirePaidPlan } from '../_shared/quota.ts';
 import { getTechnicalSnapshot } from '../_shared/marketData.ts';
 import { classifyStage } from '../_shared/weinstein.ts';
 import { sendTelegramMessage } from '../_shared/telegram.ts';
@@ -49,6 +50,8 @@ Deno.serve(async (req) => {
   const { data: { user }, error: authError } = await createClient(supabaseUrl, anonKey)
     .auth.getUser(token);
   if (authError || !user) return jsonResponse({ error: 'unauthorized' }, 401);
+  const notPaid = await requirePaidPlan(user.id);
+  if (notPaid) return notPaid;
 
   const body = await req.json().catch(() => ({}));
   const symbols: string[] = body.symbols ?? [];

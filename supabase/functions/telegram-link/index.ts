@@ -4,6 +4,7 @@
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { handleCors, jsonResponse } from '../_shared/cors.ts';
+import { requirePaidPlan } from '../_shared/quota.ts';
 
 function randomToken(): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -52,6 +53,8 @@ Deno.serve(async (req) => {
 
   // ── generate link token ──────────────────────────────────────────────────────
   if (action === 'generate') {
+    const notPaid = await requirePaidPlan(user.id);
+    if (notPaid) return notPaid;
     const newToken = randomToken();
     const { error } = await admin
       .from('profiles')

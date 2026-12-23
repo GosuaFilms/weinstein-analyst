@@ -37,3 +37,15 @@ export async function sendTelegramMessage(
 ): Promise<boolean> {
   return (await trySendTelegram(chatId, text, botToken)).ok;
 }
+
+/** Private warning to the owner when a scheduled job fails. Needs the secret
+ *  TELEGRAM_ADMIN_CHAT_ID (the owner's own chat with the bot); it never falls
+ *  back to the public channel. Without it the warning only reaches the logs.
+ *  Never throws. */
+export async function notifyAdmin(text: string): Promise<boolean> {
+  console.error(`[admin-alert] ${text.replace(/<[^>]+>/g, '')}`);
+  const token = Deno.env.get('TELEGRAM_BOT_TOKEN');
+  const chat  = Deno.env.get('TELEGRAM_ADMIN_CHAT_ID');
+  if (!token || !chat) return false;
+  return (await trySendTelegram(chat, text.slice(0, 3500), token)).ok;
+}

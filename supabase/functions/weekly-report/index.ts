@@ -12,6 +12,8 @@ import { handleCors, jsonResponse } from '../_shared/cors.ts';
 import { getTechnicalSnapshot } from '../_shared/marketData.ts';
 import { classifyStage } from '../_shared/weinstein.ts';
 import { sendTelegramMessage } from '../_shared/telegram.ts';
+import { resendSend, pooled } from '../_shared/email.ts';
+import { notifyAdmin } from '../_shared/telegram.ts';
 import { generate } from '../_shared/anthropic.ts';
 
 // ─── Config ────────────────────────────────────────────────────────────────
@@ -189,6 +191,7 @@ Tono: profesional pero directo, basado en datos, sin rodeos. Usa los datos reale
     system: 'Eres un analista técnico experto en el método Weinstein. Tus informes son precisos, basados en datos y orientados a la acción. Siempre fundamentas tus análisis en la metodología de Stan Weinstein: stages, SMA30 semanal, volumen y Relative Strength de Mansfield.',
     messages: [{ role: 'user', content: prompt }],
     maxTokens: 3000,
+    allowTruncated: true,
   });
 }
 
@@ -291,19 +294,10 @@ function buildWeeklyReportEmail(report: string, weekStr: string, stage2Count: nu
 </html>`;
 }
 
-async function sendWeeklyEmail(to: string, subject: string, html: string): Promise<void> {
-  const apiKey = Deno.env.get('RESEND_API_KEY');
-  if (!apiKey) { console.warn('[weekly-report] RESEND_API_KEY not set, skipping email'); return; }
+async function sendWeeklyEmail(to: string, subject: string, html: string): Promise<boolean> {
+  if (!Deno.env.get('RESEND_API_KEY')) { console.warn('[weekly-report] RESEND_API_KEY not set, skipping email'); return false; }
   const from = Deno.env.get('ALERT_FROM_EMAIL') ?? 'Weinstein Analyst <onboarding@resend.dev>';
-
-  const res = await fetch('https://api.resend.com/emails', {
-    method: 'POST',
-    headers: { 'Authorization': `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ from, to: [to], subject, html }),
-  });
-  if (!res.ok) {
-    console.error(`[weekly-report] Resend error ${res.status}: ${(await res.text()).slice(0, 200)}`);
-  }
+  return await resendSend({ from, to: [to], subject, html });
 }
 
 // ─── Main handler ──────────────────────────────────────────────────────────
@@ -314,7 +308,7 @@ Deno.serve(async (req) => {
 
   // Auth
   const cronSecret = Deno.env.get('CRON_SECRET');
-  if (cronSecret && req.headers.get('x-cron-secret') !== cronSecret) {
+  if (!cronSecret || req.headers.get('x-cron-secret') !== cronSecret) {
     return jsonResponse({ error: 'unauthorized' }, 401);
   }
 
@@ -438,25 +432,33 @@ Deno.serve(async (req) => {
   const emailSubject = `📊 Informe Semanal Weinstein — ${weekLabel}`;
 
   let emailsSent = 0;
+  let emailsFailed = 0;
   let telegramSent = 0;
 
-  for (const profile of profiles as Array<{ id: string; email: string; telegram_chat_id: number | null }>) {
-    if (optedOut.has(profile.id)) continue;
-    // Telegram — all connected users
-    if (botToken && profile.telegram_chat_id) {
-      const ok = await sendTelegramMessage(profile.telegram_chat_id, tgMsg, botToken);
-      if (ok) telegramSent++;
+  // A few at a time: fast enough for the whole list, slow enough for the email provider
+  const recipients = (profiles as Array<{ id: string; email: string; telegram_chat_id: number | null }>)
+    .filter((p) => !optedOut.has(p.id));
+  await pooled(recipients, 3, async (profile) => {
+    try {
+      // Telegram — all connected users
+      if (botToken && profile.telegram_chat_id) {
+        if (await sendTelegramMessage(profile.telegram_chat_id, tgMsg, botToken)) telegramSent++;
+      }
+      // Email — all registered users. Only real deliveries to the provider are counted.
+      if (profile.email) {
+        if (await sendWeeklyEmail(profile.email, emailSubject, emailHtml)) emailsSent++;
+        else emailsFailed++;
+      }
+    } catch (err) {
+      emailsFailed++;
+      console.error(`[weekly-report] send failed for ${profile.id}:`, err);
     }
+  });
 
-    // Email — all registered users
-    if (profile.email) {
-      await sendWeeklyEmail(profile.email, emailSubject, emailHtml)
-        .then(() => emailsSent++)
-        .catch(err => console.error(`[weekly-report] Email failed for ${profile.id}:`, err));
-    }
+  console.log(`[weekly-report] Done — Channel: ${channelSent}, Telegram: ${telegramSent}, Emails: ${emailsSent}, failed: ${emailsFailed}`);
+  if (emailsFailed > 0) {
+    await notifyAdmin(`⚠️ <b>Alpha Stage · informe semanal</b>\n${emailsFailed} correos no se pudieron enviar (${emailsSent} enviados).`);
   }
-
-  console.log(`[weekly-report] Done — Channel: ${channelSent}, Telegram: ${telegramSent}, Emails: ${emailsSent}`);
 
   return jsonResponse({
     week: weekLabel,
@@ -464,6 +466,7 @@ Deno.serve(async (req) => {
     channelSent,
     telegramSent,
     emailsSent,
+    emailsFailed,
     reportLength: reportText.length,
   });
 });

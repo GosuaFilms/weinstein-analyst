@@ -6,6 +6,7 @@
 
 import { handleCors, jsonResponse } from '../_shared/cors.ts';
 import { requireUser } from '../_shared/auth.ts';
+import { requirePaidPlan } from '../_shared/quota.ts';
 import { getWeeklyBars, toTdRef } from '../_shared/marketData.ts';
 
 export interface Stage2Period {
@@ -225,6 +226,8 @@ Deno.serve(async (req) => {
 
   const authed = await requireUser(req);
   if (authed instanceof Response) return authed;
+  const notPaid = await requirePaidPlan(authed.id);
+  if (notPaid) return notPaid;
 
   const ticker = new URL(req.url).searchParams.get('ticker')?.toUpperCase();
   if (!ticker) return jsonResponse({ error: 'ticker required' }, 400);

@@ -3,7 +3,9 @@
 // real market data (Twelve Data, not LLM), updates rows, inserts
 // alert_events (triggers Realtime push to browser) and sends email via Resend.
 //
-// Auth: requires header x-cron-secret matching CRON_SECRET env var.
+// Auth: header x-cron-secret (pg_cron) checks every user's alerts, each one only
+// while its own market is open. A signed-in user (the "comprobar ahora" button)
+// checks only their own alerts, at any time.
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { handleCors, jsonResponse } from '../_shared/cors.ts';
@@ -11,6 +13,7 @@ import { getTechnicalSnapshot } from '../_shared/marketData.ts';
 import { evaluateAlert } from '../_shared/weinstein.ts';
 import { sendAlertEmail } from '../_shared/email.ts';
 import { sendWebPush, type PushSub } from '../_shared/webpush.ts';
+import { isSessionOpen } from '../_shared/sessions.ts';
 import { sendTelegramMessage } from '../_shared/telegram.ts';
 
 interface AlertRow {
@@ -22,15 +25,6 @@ interface AlertRow {
   reference_level: number | null;
 }
 
-function isMarketOpen(): boolean {
-  const now = new Date();
-  const et = new Date(now.toLocaleString('en-US', { timeZone: 'America/New_York' }));
-  const day = et.getDay();
-  if (day === 0 || day === 6) return false;
-  const minutes = et.getHours() * 60 + et.getMinutes();
-  return minutes >= 9 * 60 + 30 && minutes <= 16 * 60;
-}
-
 Deno.serve(async (req) => {
   const cors = handleCors(req);
   if (cors) return cors;
@@ -40,40 +34,44 @@ Deno.serve(async (req) => {
   const providedCronSecret = req.headers.get('x-cron-secret');
   const authHeader = req.headers.get('Authorization');
 
-  // Distinguish cron vs manual UI trigger — manual triggers bypass market hours
-  let isManualTrigger = false;
+  // Cron vs manual UI trigger. Without a matching secret (or with none configured)
+  // the caller must be a signed-in user, and then only their own alerts are checked.
+  const isCron = !!cronSecret && providedCronSecret === cronSecret;
+  let manualUserId: string | null = null;
 
-  if (cronSecret && providedCronSecret !== cronSecret) {
-    // Not a valid cron call — check if it's an authenticated user
+  if (!isCron) {
     if (!authHeader?.startsWith('Bearer ')) {
       return jsonResponse({ error: 'unauthorized' }, 401);
     }
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
     const anonKey = Deno.env.get('SUPABASE_ANON_KEY')!;
     const token = authHeader.slice(7);
-    const { error: authError } = await createClient(supabaseUrl, anonKey)
+    const { data: { user }, error: authError } = await createClient(supabaseUrl, anonKey)
       .auth.getUser(token);
-    if (authError) return jsonResponse({ error: 'unauthorized' }, 401);
-    isManualTrigger = true; // valid user JWT → manual trigger from UI
+    if (authError || !user) return jsonResponse({ error: 'unauthorized' }, 401);
+    manualUserId = user.id;
   }
 
   const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
   const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
   const supabase = createClient(supabaseUrl, serviceKey);
 
-  // Skip market-hours check for manual UI triggers — the user explicitly asked
-  const marketOpen = isMarketOpen();
-  if (!marketOpen && !isManualTrigger && !Deno.env.get('CHECK_ALERTS_ALWAYS')) {
-    return jsonResponse({ skipped: true, reason: 'market closed' });
-  }
-
-  const { data: alerts, error } = await supabase
+  let query = supabase
     .from('alerts')
     .select('id, user_id, ticker, condition, status, reference_level')
     .eq('status', 'active');
+  if (manualUserId) query = query.eq('user_id', manualUserId);
+  const { data: allAlerts, error } = await query;
 
   if (error) return jsonResponse({ error: error.message }, 500);
-  if (!alerts || alerts.length === 0) return jsonResponse({ checked: 0 });
+  if (!allAlerts || allAlerts.length === 0) return jsonResponse({ checked: 0 });
+
+  // The cron only evaluates an alert while that ticker's own market is in session
+  // (Madrid in the European morning, New York in the afternoon…). A manual check
+  // skips this: the user explicitly asked.
+  const always = !!manualUserId || !!Deno.env.get('CHECK_ALERTS_ALWAYS');
+  const alerts = always ? allAlerts : (allAlerts as AlertRow[]).filter((a) => isSessionOpen(a.ticker));
+  if (alerts.length === 0) return jsonResponse({ skipped: true, reason: 'market closed', checked: 0 });
 
   // Pre-fetch user emails + push subscriptions in one pass
   const userIds = [...new Set((alerts as AlertRow[]).map(a => a.user_id))];
@@ -118,6 +116,9 @@ Deno.serve(async (req) => {
   const appUrl = Deno.env.get('APP_URL') ?? 'https://www.alphastage.finance';
   let triggeredCount = 0;
   const now = new Date().toISOString();
+  // Notifications are sent in the background but awaited before answering: the
+  // runtime may stop the function as soon as the response goes out.
+  const pending: Promise<unknown>[] = [];
 
   for (const [ticker, group] of byTicker) {
     let snap;
@@ -161,7 +162,7 @@ Deno.serve(async (req) => {
         // 3. Send email (fire-and-forget — never blocks the pipeline)
         const userEmail = emailByUser.get(alert.user_id);
         if (userEmail) {
-          sendAlertEmail({
+          pending.push(sendAlertEmail({
             to: userEmail,
             ticker: alert.ticker,
             companyName: snap.name !== alert.ticker ? snap.name : undefined,
@@ -170,7 +171,7 @@ Deno.serve(async (req) => {
             price: snap.currentPrice,
             currency: snap.currency,
             appUrl,
-          }).catch(err => console.error(`Email failed for ${alert.ticker}:`, err));
+          }).catch(err => console.error(`Email failed for ${alert.ticker}:`, err)));
         }
 
         // 4. Send Telegram notification (fire-and-forget)
@@ -185,15 +186,15 @@ Deno.serve(async (req) => {
             `${evalResult.message}\n\n` +
             `💰 Precio actual: <b>${price} ${currency}</b>\n` +
             `<a href="${appUrl}">Ver en Weinstein Analyst →</a>`;
-          sendTelegramMessage(telegramChatId, msg, telegramBotToken)
-            .catch(err => console.error(`Telegram failed for ${alert.ticker}:`, err));
+          pending.push(sendTelegramMessage(telegramChatId, msg, telegramBotToken)
+            .catch(err => console.error(`Telegram failed for ${alert.ticker}:`, err)));
         }
 
         // 5. Send push notifications (fire-and-forget)
         if (vapidPublicKey && vapidPrivateKey) {
           const subs = subsByUser.get(alert.user_id) ?? [];
           for (const sub of subs) {
-            sendWebPush(
+            pending.push(sendWebPush(
               sub,
               {
                 title: `🔔 Alerta: ${alert.ticker}`,
@@ -212,7 +213,7 @@ Deno.serve(async (req) => {
                   .delete().eq('endpoint', sub.endpoint)
                   .then(() => {});
               }
-            }).catch(err => console.error(`Push failed for ${alert.ticker}:`, err));
+            }).catch(err => console.error(`Push failed for ${alert.ticker}:`, err)));
           }
         }
       } else {
@@ -220,6 +221,8 @@ Deno.serve(async (req) => {
       }
     }
   }
+
+  await Promise.allSettled(pending);
 
   return jsonResponse({
     checked: alerts.length,

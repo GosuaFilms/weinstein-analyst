@@ -6,6 +6,8 @@
 // Required secrets: RESEND_API_KEY, CRON_SECRET, SUPABASE_SERVICE_ROLE_KEY
 
 import { handleCors, jsonResponse } from '../_shared/cors.ts';
+import { resendSend, pooled } from '../_shared/email.ts';
+import { notifyAdmin } from '../_shared/telegram.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { getTechnicalSnapshot } from '../_shared/marketData.ts';
 import { classifyStage } from '../_shared/weinstein.ts';
@@ -261,26 +263,13 @@ function generateHtml(userName: string, items: ScannedItem[], dateStr: string): 
 // ─── Send email via Resend ────────────────────────────────────────────────────
 
 async function sendEmail(to: string, subject: string, html: string): Promise<boolean> {
-  const key = Deno.env.get('RESEND_API_KEY');
-  if (!key) { console.error('RESEND_API_KEY not set'); return false; }
-
-  const res = await fetch('https://api.resend.com/emails', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${key}` },
-    body: JSON.stringify({
-      from: Deno.env.get('ALERT_FROM_EMAIL') ?? 'Alpha Stage <informes@alphastage.finance>',
-      to,
-      subject,
-      html,
-    }),
+  if (!Deno.env.get('RESEND_API_KEY')) { console.error('RESEND_API_KEY not set'); return false; }
+  return await resendSend({
+    from: Deno.env.get('ALERT_FROM_EMAIL') ?? 'Alpha Stage <informes@alphastage.finance>',
+    to,
+    subject,
+    html,
   });
-
-  if (!res.ok) {
-    const err = await res.text();
-    console.error(`Resend error for ${to}: ${err.slice(0, 200)}`);
-    return false;
-  }
-  return true;
 }
 
 // ─── Process one user ────────────────────────────────────────────────────────
@@ -314,7 +303,7 @@ async function processUser(
     return { userId, email, success: ok, symbols: symbols.length };
   } catch (e) {
     console.error(`processUser ${userId}:`, e);
-    return { userId, email, success: false, symbols: 0 };
+    return { userId, email, success: false, symbols: -1 };
   }
 }
 
@@ -364,13 +353,16 @@ Deno.serve(async (req) => {
         .eq('daily_email_enabled', true);
       const includeIds = new Set((optedIn ?? []).map(r => r.user_id));
 
-      // 2. All users with watchlist items
-      const { data: wlUsers } = await adminClient
-        .from('watchlist')
-        .select('user_id')
-        .limit(500);
-
-      const uniqueIds = [...new Set((wlUsers ?? []).map(r => r.user_id))].filter(id => includeIds.has(id));
+      // 2. Of those, the ones with something in their watchlist. Asked per user:
+      //    a capped "first N rows of the whole table" silently left people out.
+      const withWatchlist = await pooled([...includeIds], 10, async (userId) => {
+        const { count } = await adminClient
+          .from('watchlist')
+          .select('user_id', { count: 'exact', head: true })
+          .eq('user_id', userId);
+        return (count ?? 0) > 0 ? userId : null;
+      });
+      const uniqueIds = withWatchlist.filter((id): id is string => !!id);
 
       // 3. Fetch their auth data
       const emailPromises = uniqueIds.map(async (userId) => {
@@ -384,17 +376,28 @@ Deno.serve(async (req) => {
 
     if (!targets.length) return jsonResponse({ message: 'No users to process', sent: 0 });
 
-    // Process max 10 users concurrently to stay within timeout
-    const results = await Promise.all(
-      targets.slice(0, 50).map(t => processUser(adminClient, t.userId, t.email, t.name))
-    );
+    // Everybody on the list, a few at a time, until the time budget runs out.
+    // Whoever is left out is counted and reported, never dropped in silence.
+    const started = Date.now();
+    const BUDGET_MS = 120_000;
+    const results = await pooled(targets, 5, (t) =>
+      Date.now() - started > BUDGET_MS
+        ? Promise.resolve({ userId: t.userId, email: t.email, success: false, symbols: 0, skipped: true })
+        : processUser(adminClient, t.userId, t.email, t.name).then((r) => ({ ...r, skipped: false })));
 
     const sent = results.filter(r => r.success).length;
-    console.log(`daily-brief: sent=${sent}/${results.length}`);
+    const skipped = results.filter(r => r.skipped).length;
+    // Users with an empty watchlist are not failures
+    const failed = results.filter(r => !r.success && !r.skipped && r.symbols !== 0).length;
+    console.log(`daily-brief: sent=${sent}/${results.length} failed=${failed} skipped=${skipped}`);
+    if (!testMode && (failed > 0 || skipped > 0)) {
+      await notifyAdmin(`⚠️ <b>Alpha Stage · resumen de la mañana</b>\nEnviados ${sent} de ${results.length}. Fallidos: ${failed}. Sin tiempo: ${skipped}.`);
+    }
 
     return jsonResponse({
       sent,
-      failed: results.length - sent,
+      failed,
+      skipped,
       total: results.length,
       testMode,
     });

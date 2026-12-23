@@ -6,7 +6,7 @@ import { handleCors, jsonResponse } from '../_shared/cors.ts';
 import { requireUser } from '../_shared/auth.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { getSectorContext, type SectorContext } from '../_shared/sectors.ts';
-import { checkAiQuota, recordAiUsage } from '../_shared/quota.ts';
+import { reserveAiUsage, releaseAiUsage } from '../_shared/quota.ts';
 import { getTechnicalSnapshot, formatPriceTime, type TechnicalSnapshot } from '../_shared/marketData.ts';
 import { classifyStage } from '../_shared/weinstein.ts';
 import { generate, extractJson, type ContentBlock } from '../_shared/anthropic.ts';
@@ -111,8 +111,10 @@ Deno.serve(async (req) => {
   const authed = await requireUser(req);
   if (authed instanceof Response) return authed;
 
-  const overQuota = await checkAiQuota(authed.id, 'analysis');
-  if (overQuota) return overQuota;
+  // One unit of quota is taken up front and given back if nothing is generated
+  const reserved = await reserveAiUsage(authed.id, 'analysis');
+  if (reserved instanceof Response) return reserved;
+  let generated = false;
 
   try {
     const body = await req.json();
@@ -141,6 +143,17 @@ Deno.serve(async (req) => {
         // Ticker not available on Twelve Data — fall through to chart-only analysis
         console.error('Market data snapshot failed, falling back:', (e as Error).message);
       }
+    }
+
+    // No market data and no chart: there is nothing real to analyse. Without this
+    // the model would "analyse" from memory, with invented prices and levels.
+    if (!snap && (!images || images.length === 0)) {
+      return jsonResponse({
+        error: settings?.language === 'en'
+          ? `No market data available for "${ticker}" right now. Check the ticker or try again in a few minutes. This attempt was not counted.`
+          : `No hay datos de mercado para «${ticker}» en este momento. Revisa el ticker o inténtalo en unos minutos. Este intento no se ha descontado.`,
+        code: 'NO_MARKET_DATA',
+      }, 422);
     }
 
     const content: ContentBlock[] = [];
@@ -195,7 +208,7 @@ Deno.serve(async (req) => {
       }
     }
 
-    await recordAiUsage(authed.id, 'analysis');
+    generated = true;
 
     // Keep a server-side copy so the user can share exactly this result (/a/<id>)
     try {
@@ -210,5 +223,7 @@ Deno.serve(async (req) => {
   } catch (err) {
     console.error('analyze-market error:', err);
     return jsonResponse({ error: (err as Error).message }, 500);
+  } finally {
+    if (!generated) await releaseAiUsage(reserved.id);
   }
 });

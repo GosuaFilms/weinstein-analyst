@@ -14,6 +14,44 @@ function fromAddress(): string {
   return Deno.env.get('ALERT_FROM_EMAIL') ?? 'Weinstein Alerts <onboarding@resend.dev>';
 }
 
+/** POST to Resend, retrying when it answers "too many requests" (it allows only
+ *  a few sends per second) or has a passing server error. Never throws. */
+export async function resendSend(message: Record<string, unknown>): Promise<boolean> {
+  let key: string;
+  try { key = getKey(); } catch (e) { console.error((e as Error).message); return false; }
+  for (let attempt = 1; attempt <= 4; attempt++) {
+    try {
+      const res = await fetch(RESEND_API, {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${key}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ from: fromAddress(), ...message }),
+      });
+      if (res.ok) { await res.body?.cancel(); return true; }
+      const text = (await res.text()).slice(0, 200);
+      if ((res.status !== 429 && res.status < 500) || attempt === 4) {
+        console.error(`Resend error ${res.status}: ${text}`);
+        return false;
+      }
+      const wait = Number(res.headers.get('retry-after'));
+      await new Promise((r) => setTimeout(r, Number.isFinite(wait) && wait > 0 ? Math.min(wait, 10) * 1000 : attempt * 700));
+    } catch (e) {
+      if (attempt === 4) { console.error('Resend fetch error:', e); return false; }
+      await new Promise((r) => setTimeout(r, attempt * 700));
+    }
+  }
+  return false;
+}
+
+/** Runs `fn` over `items` with at most `concurrency` at a time. */
+export async function pooled<T, R>(items: T[], concurrency: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (next < items.length) { const i = next++; out[i] = await fn(items[i]); }
+  }));
+  return out;
+}
+
 export interface AlertEmailPayload {
   to: string;
   ticker: string;
@@ -110,29 +148,11 @@ function buildHtml(p: AlertEmailPayload): string {
 </html>`;
 }
 
-export async function sendAlertEmail(payload: AlertEmailPayload): Promise<void> {
+export async function sendAlertEmail(payload: AlertEmailPayload): Promise<boolean> {
   const meta = CONDITION_META[payload.condition] ?? { emoji: '🔔', label: payload.condition, color: '' };
   const subject = `${meta.emoji} Alerta ${payload.ticker}: ${meta.label}`;
-
-  const res = await fetch(RESEND_API, {
-    method: 'POST',
-    headers: {
-      'Authorization': `Bearer ${getKey()}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      from: fromAddress(),
-      to: [payload.to],
-      subject,
-      html: buildHtml(payload),
-    }),
-  });
-
-  if (!res.ok) {
-    const err = await res.text();
-    console.error(`Resend error ${res.status}: ${err.slice(0, 200)}`);
-    // Don't throw — a failed email must never break the alert pipeline
-  }
+  // Never throws — a failed email must never break the alert pipeline
+  return await resendSend({ to: [payload.to], subject, html: buildHtml(payload) });
 }
 
 /** Generic branded email: `bodyHtml` goes inside the standard Alpha Stage frame. Never throws. */
@@ -149,16 +169,5 @@ export async function sendEmail(p: { to: string; subject: string; bodyHtml: stri
 <tr><td style="padding:24px 28px;color:#cbd5e1;font-size:14px;line-height:1.6;">${p.bodyHtml}</td></tr>
 <tr><td style="padding:16px 28px;border-top:1px solid #1e293b;color:#64748b;font-size:11px;line-height:1.5;">${p.footer ?? ''}</td></tr>
 </table></td></tr></table></body></html>`;
-  try {
-    const res = await fetch(RESEND_API, {
-      method: 'POST',
-      headers: { 'Authorization': `Bearer ${getKey()}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ from: fromAddress(), to: [p.to], subject: p.subject, html, ...(p.headers ? { headers: p.headers } : {}) }),
-    });
-    if (!res.ok) console.error(`Resend error ${res.status}: ${(await res.text()).slice(0, 200)}`);
-    return res.ok;
-  } catch (e) {
-    console.error('Resend fetch error:', e);
-    return false;
-  }
+  return await resendSend({ to: [p.to], subject: p.subject, html, ...(p.headers ? { headers: p.headers } : {}) });
 }

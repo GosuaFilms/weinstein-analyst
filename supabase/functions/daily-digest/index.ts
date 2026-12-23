@@ -61,7 +61,7 @@ Deno.serve(async (req) => {
 
   // Auth: cron secret only
   const cronSecret = Deno.env.get('CRON_SECRET');
-  if (cronSecret && req.headers.get('x-cron-secret') !== cronSecret) {
+  if (!cronSecret || req.headers.get('x-cron-secret') !== cronSecret) {
     return jsonResponse({ error: 'unauthorized' }, 401);
   }
 
@@ -170,7 +170,8 @@ Deno.serve(async (req) => {
         })
         .join('<br>');
 
-      sendAlertEmail({
+      // Awaited: an email left in the air is lost when the function answers
+      await sendAlertEmail({
         to: profile.email,
         ticker: 'Resumen diario',
         condition: 'daily_digest',

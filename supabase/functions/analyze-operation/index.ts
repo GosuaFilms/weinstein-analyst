@@ -3,7 +3,7 @@
 
 import { handleCors, jsonResponse } from '../_shared/cors.ts';
 import { requireUser } from '../_shared/auth.ts';
-import { checkAiQuota, recordAiUsage } from '../_shared/quota.ts';
+import { reserveAiUsage, releaseAiUsage } from '../_shared/quota.ts';
 import { getTechnicalSnapshot, formatPriceTime } from '../_shared/marketData.ts';
 import { classifyStage } from '../_shared/weinstein.ts';
 import { generate, extractJson } from '../_shared/anthropic.ts';
@@ -21,8 +21,10 @@ Deno.serve(async (req) => {
   const authed = await requireUser(req);
   if (authed instanceof Response) return authed;
 
-  const overQuota = await checkAiQuota(authed.id, 'operation');
-  if (overQuota) return overQuota;
+  // One unit of quota is taken up front and given back if nothing is generated
+  const reserved = await reserveAiUsage(authed.id, 'operation');
+  if (reserved instanceof Response) return reserved;
+  let generated = false;
 
   try {
     const body = await req.json();
@@ -93,10 +95,12 @@ Return STRICT JSON in ${langName}:
     result.tickerSymbol = snap.symbol;
     result.shares = sh;
 
-    await recordAiUsage(authed.id, 'operation');
+    generated = true;
     return jsonResponse(result);
   } catch (err) {
     console.error('analyze-operation error:', err);
     return jsonResponse({ error: (err as Error).message }, 500);
+  } finally {
+    if (!generated) await releaseAiUsage(reserved.id);
   }
 });

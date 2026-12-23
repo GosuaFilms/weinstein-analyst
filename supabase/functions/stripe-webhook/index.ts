@@ -5,6 +5,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { jsonResponse } from '../_shared/cors.ts';
 import { planForPrice } from '../_shared/stripePrices.ts';
+import { notifyAdmin } from '../_shared/telegram.ts';
 
 const ACTIVE_STATUSES = new Set(['active', 'trialing']);
 
@@ -57,10 +58,16 @@ async function setPlan(
   if (subscriptionId) updates.stripe_subscription_id = subscriptionId;
   if (customerId)     updates.stripe_customer_id     = customerId;
 
-  if (userId) {
-    await admin.from('profiles').update(updates).eq('id', userId);
-  } else if (customerId) {
-    await admin.from('profiles').update(updates).eq('stripe_customer_id', customerId);
+  // A failed write must fail the webhook: Stripe then retries for days, instead
+  // of a customer paying and staying on the free plan without anyone noticing.
+  const query = admin.from('profiles').update(updates);
+  const { data, error } = await (userId ? query.eq('id', userId) : query.eq('stripe_customer_id', customerId!)).select('id');
+  if (error) throw new Error(`profile update failed: ${error.message}`);
+  if (!data || data.length === 0) {
+    const who = userId ? `user ${userId}` : `customer ${customerId}`;
+    // An upgrade that reaches nobody is a paying customer left without their plan
+    if (plan !== 'free') throw new Error(`no profile found for ${who}`);
+    console.warn(`[stripe-webhook] downgrade to free: no profile for ${who} (account deleted?)`);
   }
 }
 
@@ -121,6 +128,7 @@ Deno.serve(async (req) => {
     }
   } catch (err) {
     console.error(`[stripe-webhook] error handling ${event.type}:`, err);
+    await notifyAdmin(`🛑 <b>Alpha Stage · pago de Stripe sin aplicar</b>\n${event.type}: ${String((err as Error).message).slice(0, 300)}\nStripe lo reintentará solo.`);
     return jsonResponse({ error: 'handler error' }, 500);
   }
 

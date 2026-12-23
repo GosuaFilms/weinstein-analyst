@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { Language } from '../types';
-import { usePortfolio, PortfolioPosition, PriceData } from '../hooks/usePortfolio';
+import { usePortfolio, PortfolioPosition, PriceData, CloseData } from '../hooks/usePortfolio';
+import { SOURCES, SOURCE_LABEL, EXIT_REASONS, EXIT_LABEL, positionSize } from '../lib/journal';
+import JournalView from './JournalView';
 
 interface Props {
   language: Language;
@@ -40,7 +42,7 @@ interface AddFormProps {
   onAdd: (p: {
     symbol: string; name: string; currency: string;
     entryPrice: number; shares: number; entryDate: string;
-    stopLoss: number | null; notes: string;
+    stopLoss: number | null; notes: string; source: string | null;
   }) => Promise<void>;
   onCancel: () => void;
   es: boolean;
@@ -53,8 +55,14 @@ const AddPositionForm: React.FC<AddFormProps> = ({ onAdd, onCancel, es }) => {
   const [entryDate, setEntryDate] = useState(new Date().toISOString().slice(0, 10));
   const [stopLoss, setStopLoss] = useState('');
   const [notes, setNotes] = useState('');
+  const [source, setSource] = useState('');
+  // Size helper: capital and risk are remembered in this browser only.
+  const [capital, setCapital] = useState(() => { try { return localStorage.getItem('as.size.capital') ?? ''; } catch { return ''; } });
+  const [riskPct, setRiskPct] = useState(() => { try { return localStorage.getItem('as.size.risk') ?? '1'; } catch { return '1'; } });
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const size = positionSize(parseFloat(capital), parseFloat(riskPct), parseFloat(entryPrice), parseFloat(stopLoss));
+  const remember = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -77,6 +85,7 @@ const AddPositionForm: React.FC<AddFormProps> = ({ onAdd, onCancel, es }) => {
         entryDate,
         stopLoss: stopLoss ? parseFloat(stopLoss) : null,
         notes,
+        source: source || null,
       });
     } catch (err) {
       setError((err as Error).message);
@@ -152,7 +161,17 @@ const AddPositionForm: React.FC<AddFormProps> = ({ onAdd, onCancel, es }) => {
             onChange={e => setStopLoss(e.target.value)}
           />
         </div>
-        <div className="col-span-2 sm:col-span-3">
+        <div>
+          <label htmlFor="pos-source" className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">
+            {es ? 'Origen de la idea' : 'Idea source'}
+          </label>
+          <select id="pos-source" value={source} onChange={e => setSource(e.target.value)}
+            className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-emerald-500/50 outline-none">
+            <option value="">{es ? 'Sin indicar' : 'Not set'}</option>
+            {SOURCES.map(s => <option key={s} value={s}>{SOURCE_LABEL[s][es ? 'es' : 'en']}</option>)}
+          </select>
+        </div>
+        <div className="col-span-2">
           <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">
             {es ? 'Notas' : 'Notes'}
           </label>
@@ -162,6 +181,39 @@ const AddPositionForm: React.FC<AddFormProps> = ({ onAdd, onCancel, es }) => {
             value={notes}
             onChange={e => setNotes(e.target.value)}
           />
+        </div>
+      </div>
+
+      <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white/60 dark:bg-slate-900/40 p-3">
+        <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-2">
+          <i className="fas fa-calculator mr-1.5"></i>{es ? '¿Cuántas acciones? (opcional)' : 'How many shares? (optional)'}
+        </p>
+        <div className="flex flex-wrap items-end gap-3">
+          <div>
+            <label htmlFor="size-capital" className="block text-[10px] text-slate-500 mb-1">{es ? 'Capital total' : 'Total capital'}</label>
+            <input id="size-capital" type="number" step="any" min="0" placeholder="25000" value={capital}
+              onChange={e => { setCapital(e.target.value); remember('as.size.capital', e.target.value); }}
+              className="w-32 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm outline-none" />
+          </div>
+          <div>
+            <label htmlFor="size-risk" className="block text-[10px] text-slate-500 mb-1">{es ? 'Riesgo por operación (%)' : 'Risk per trade (%)'}</label>
+            <input id="size-risk" type="number" step="0.1" min="0.1" max="10" value={riskPct}
+              onChange={e => { setRiskPct(e.target.value); remember('as.size.risk', e.target.value); }}
+              className="w-24 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm outline-none" />
+          </div>
+          <p className="text-xs text-slate-600 dark:text-slate-300 flex-grow min-w-[180px]">
+            {size
+              ? (es
+                ? `${size.shares} acciones: arriesgas ${fmt(size.riskMoney)} si salta el stop y ocupan el ${fmt(size.pctOfCapital, 1)} % del capital.`
+                : `${size.shares} shares: you risk ${fmt(size.riskMoney)} if the stop is hit, ${fmt(size.pctOfCapital, 1)}% of capital.`)
+              : (es ? 'Rellena capital, precio de entrada y un stop por debajo de la entrada.' : 'Fill in capital, entry price and a stop below the entry.')}
+          </p>
+          {size && size.shares > 0 && (
+            <button type="button" onClick={() => setShares(String(size.shares))}
+              className="px-3 py-2 rounded-lg text-xs font-bold bg-slate-800 dark:bg-white text-white dark:text-slate-900">
+              {es ? `Usar ${size.shares}` : `Use ${size.shares}`}
+            </button>
+          )}
         </div>
       </div>
 
@@ -193,12 +245,29 @@ interface CardProps {
   onAnalyze: () => void;
   onRemove: () => void;
   onUpdateStop: (stop: number | null) => void;
+  onClose: (c: CloseData) => Promise<void>;
 }
 
-const PositionCard: React.FC<CardProps> = ({ pos, priceData, es, onAnalyze, onRemove, onUpdateStop }) => {
+const PositionCard: React.FC<CardProps> = ({ pos, priceData, es, onAnalyze, onRemove, onUpdateStop, onClose }) => {
   const [editingStop, setEditingStop] = useState(false);
   const [stopInput, setStopInput] = useState(pos.stopLoss?.toString() ?? '');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [closing, setClosing] = useState(false);
+  const [exitPrice, setExitPrice] = useState('');
+  const [exitDate, setExitDate] = useState(new Date().toISOString().slice(0, 10));
+  const [exitReason, setExitReason] = useState('manual');
+  const [fees, setFees] = useState('');
+  const [closeError, setCloseError] = useState<string | null>(null);
+
+  const submitClose = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const px = parseFloat(exitPrice);
+    const fe = fees.trim() ? parseFloat(fees) : 0;
+    if (isNaN(px) || px <= 0 || isNaN(fe) || fe < 0) { setCloseError(es ? 'Revisa el precio de salida y las comisiones.' : 'Check the exit price and fees.'); return; }
+    if (exitDate < pos.entryDate) { setCloseError(es ? 'La fecha de salida no puede ser anterior a la de entrada.' : 'The exit date cannot be before the entry date.'); return; }
+    try { await onClose({ exitPrice: px, exitDate, exitReason, fees: fe }); }
+    catch (err) { setCloseError((err as Error).message); }
+  };
 
   const currentPrice = priceData?.price ?? null;
   const cost = pos.entryPrice * pos.shares;
@@ -325,6 +394,42 @@ const PositionCard: React.FC<CardProps> = ({ pos, priceData, es, onAnalyze, onRe
         </p>
       )}
 
+      {closing && (
+        <form onSubmit={submitClose} className="mb-3 p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 space-y-2">
+          <p className="text-[10px] font-black uppercase tracking-widest text-slate-500">{es ? 'Cerrar operación' : 'Close trade'}</p>
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label htmlFor={`exit-price-${pos.id}`} className="block text-[10px] text-slate-500 mb-1">{es ? 'Precio de salida' : 'Exit price'}</label>
+              <input id={`exit-price-${pos.id}`} type="number" step="any" min="0.000001" required autoFocus value={exitPrice} onChange={e => setExitPrice(e.target.value)}
+                placeholder={currentPrice !== null ? fmt(currentPrice) : ''}
+                className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1.5 text-sm outline-none" />
+            </div>
+            <div>
+              <label htmlFor={`exit-date-${pos.id}`} className="block text-[10px] text-slate-500 mb-1">{es ? 'Fecha de salida' : 'Exit date'}</label>
+              <input id={`exit-date-${pos.id}`} type="date" required value={exitDate} onChange={e => setExitDate(e.target.value)}
+                className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1.5 text-sm outline-none" />
+            </div>
+            <div>
+              <label htmlFor={`exit-reason-${pos.id}`} className="block text-[10px] text-slate-500 mb-1">{es ? 'Motivo' : 'Reason'}</label>
+              <select id={`exit-reason-${pos.id}`} value={exitReason} onChange={e => setExitReason(e.target.value)}
+                className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1.5 text-sm outline-none">
+                {EXIT_REASONS.map(r => <option key={r} value={r}>{EXIT_LABEL[r][es ? 'es' : 'en']}</option>)}
+              </select>
+            </div>
+            <div>
+              <label htmlFor={`exit-fees-${pos.id}`} className="block text-[10px] text-slate-500 mb-1">{es ? 'Comisiones (compra + venta)' : 'Fees (buy + sell)'}</label>
+              <input id={`exit-fees-${pos.id}`} type="number" step="any" min="0" value={fees} onChange={e => setFees(e.target.value)} placeholder="0"
+                className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1.5 text-sm outline-none" />
+            </div>
+          </div>
+          {closeError && <p className="text-xs text-rose-600 dark:text-rose-400">{closeError}</p>}
+          <div className="flex gap-2 justify-end">
+            <button type="button" onClick={() => { setClosing(false); setCloseError(null); }} className="px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">{es ? 'Cancelar' : 'Cancel'}</button>
+            <button type="submit" className="px-3 py-1.5 rounded-lg text-xs font-black bg-blue-600 hover:bg-blue-500 text-white">{es ? 'Guardar en el diario' : 'Save to journal'}</button>
+          </div>
+        </form>
+      )}
+
       {/* Actions */}
       <div className="flex gap-2">
         <button
@@ -334,6 +439,12 @@ const PositionCard: React.FC<CardProps> = ({ pos, priceData, es, onAnalyze, onRe
           <i className="fas fa-chart-simple"></i>
           {es ? 'Analizar' : 'Analyze'}
         </button>
+        {!closing && (
+          <button onClick={() => setClosing(true)}
+            className="px-3 py-2 bg-blue-600 hover:bg-blue-500 text-white font-bold rounded-xl text-xs transition-all flex items-center gap-1.5">
+            <i className="fas fa-flag-checkered"></i>{es ? 'Cerrar' : 'Close'}
+          </button>
+        )}
         {confirmDelete ? (
           <>
             <button onClick={onRemove} className="px-3 py-2 bg-rose-500 text-white font-bold rounded-xl text-xs hover:bg-rose-400 transition-all">
@@ -356,8 +467,12 @@ const PositionCard: React.FC<CardProps> = ({ pos, priceData, es, onAnalyze, onRe
 // ─── Main Panel ───────────────────────────────────────────────────────────────
 
 const PortfolioPanel: React.FC<Props> = ({ language, onAnalyze, onClose }) => {
-  const { positions, prices, loading, refreshing, refreshPrices, add, update, remove } = usePortfolio();
+  const { positions: allPositions, prices, loading, refreshing, refreshPrices, add, update, remove, close, reopen } = usePortfolio();
   const [showAddForm, setShowAddForm] = useState(false);
+  const [tab, setTab] = useState<'open' | 'journal'>('open');
+  // Open positions drive the cards and prices; closed ones are the journal.
+  const positions = allPositions.filter(p => !p.exitDate);
+  const closed = allPositions.filter(p => p.exitDate);
   const es = language === Language.ES;
 
   // Auto-fetch prices when positions load
@@ -400,7 +515,7 @@ const PortfolioPanel: React.FC<Props> = ({ language, onAnalyze, onClose }) => {
                 {es ? 'Portfolio' : 'Portfolio'}
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                {es ? 'Posiciones abiertas · P&L en tiempo real' : 'Open positions · Real-time P&L'}
+                {es ? 'Posiciones abiertas y diario de operaciones cerradas' : 'Open positions and journal of closed trades'}
               </p>
             </div>
           </div>
@@ -419,8 +534,17 @@ const PortfolioPanel: React.FC<Props> = ({ language, onAnalyze, onClose }) => {
           </div>
         </div>
 
+        <div className="px-6 pt-4 flex gap-2">
+          {(['open', 'journal'] as const).map(k => (
+            <button key={k} onClick={() => setTab(k)}
+              className={`px-4 py-2 rounded-xl text-sm font-bold border transition-all ${tab === k ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-transparent' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'}`}>
+              {k === 'open' ? `${es ? 'Abiertas' : 'Open'} · ${positions.length}` : `${es ? 'Diario' : 'Journal'} · ${closed.length}`}
+            </button>
+          ))}
+        </div>
+
         {/* Summary cards */}
-        {positions.length > 0 && hasPrices && (
+        {tab === 'open' && positions.length > 0 && hasPrices && (
           <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 grid grid-cols-2 sm:grid-cols-4 gap-3">
             <div className="bg-slate-50 dark:bg-slate-800/50 rounded-xl p-4 border border-slate-200 dark:border-slate-700">
               <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">{es ? 'Posiciones' : 'Positions'}</p>
@@ -448,6 +572,8 @@ const PortfolioPanel: React.FC<Props> = ({ language, onAnalyze, onClose }) => {
 
         {/* Body */}
         <div className="p-6 overflow-y-auto" style={{ maxHeight: 'calc(100vh - 200px)' }}>
+          {tab === 'journal' && <JournalView closed={closed} es={es} onReopen={reopen} onRemove={remove} />}
+          {tab === 'open' && (<>
 
           {/* Add button */}
           {!showAddForm && (
@@ -495,6 +621,7 @@ const PortfolioPanel: React.FC<Props> = ({ language, onAnalyze, onClose }) => {
                   onAnalyze={() => { onAnalyze(pos.symbol); onClose(); }}
                   onRemove={() => remove(pos.id)}
                   onUpdateStop={(stop) => update(pos.id, { stopLoss: stop ?? undefined })}
+                  onClose={(c) => close(pos.id, c)}
                 />
               ))}
             </div>
@@ -509,6 +636,7 @@ const PortfolioPanel: React.FC<Props> = ({ language, onAnalyze, onClose }) => {
                 : 'Prices are indicative. Press "Refresh" to update.'}
             </p>
           )}
+          </>)}
         </div>
       </div>
     </div>

@@ -13,7 +13,15 @@ export interface PortfolioPosition {
   stopLoss: number | null;
   notes: string;
   createdAt: string;
+  // Trade journal: where the idea came from and, once sold, how it ended. exitDate null = still open.
+  source: string | null;
+  exitPrice: number | null;
+  exitDate: string | null;
+  exitReason: string | null;
+  fees: number;
 }
+
+export interface CloseData { exitPrice: number; exitDate: string; exitReason: string; fees: number }
 
 export interface PriceData {
   price: number | null;
@@ -22,7 +30,7 @@ export interface PriceData {
   error?: string;
 }
 
-type NewPosition = Omit<PortfolioPosition, 'id' | 'createdAt'>;
+type NewPosition = Omit<PortfolioPosition, 'id' | 'createdAt' | 'exitPrice' | 'exitDate' | 'exitReason' | 'fees'>;
 
 function toPosition(row: Record<string, unknown>): PortfolioPosition {
   return {
@@ -36,6 +44,11 @@ function toPosition(row: Record<string, unknown>): PortfolioPosition {
     stopLoss: row.stop_loss != null ? Number(row.stop_loss) : null,
     notes: (row.notes as string) || '',
     createdAt: row.created_at as string,
+    source: (row.source as string) ?? null,
+    exitPrice: row.exit_price != null ? Number(row.exit_price) : null,
+    exitDate: (row.exit_date as string) ?? null,
+    exitReason: (row.exit_reason as string) ?? null,
+    fees: Number(row.fees ?? 0),
   };
 }
 
@@ -93,6 +106,7 @@ export function usePortfolio() {
         entry_date: pos.entryDate,
         stop_loss: pos.stopLoss ?? null,
         notes: pos.notes,
+        source: pos.source ?? null,
       })
       .select()
       .single();
@@ -120,6 +134,25 @@ export function usePortfolio() {
     );
   }, []);
 
+  const close = useCallback(async (id: string, c: CloseData) => {
+    const { error } = await supabase
+      .from('portfolio_positions')
+      .update({ exit_price: c.exitPrice, exit_date: c.exitDate, exit_reason: c.exitReason, fees: c.fees })
+      .eq('id', id);
+    if (error) throw new Error(error.message);
+    setPositions(prev => prev.map(p => p.id === id ? { ...p, ...c } : p));
+  }, []);
+
+  /** Undo a close made by mistake: the trade goes back to the open positions. */
+  const reopen = useCallback(async (id: string) => {
+    const { error } = await supabase
+      .from('portfolio_positions')
+      .update({ exit_price: null, exit_date: null, exit_reason: null })
+      .eq('id', id);
+    if (error) throw new Error(error.message);
+    setPositions(prev => prev.map(p => p.id === id ? { ...p, exitPrice: null, exitDate: null, exitReason: null } : p));
+  }, []);
+
   const remove = useCallback(async (id: string) => {
     const { error } = await supabase
       .from('portfolio_positions')
@@ -129,5 +162,5 @@ export function usePortfolio() {
     setPositions(prev => prev.filter(p => p.id !== id));
   }, []);
 
-  return { positions, prices, loading, refreshing, load, refreshPrices, add, update, remove };
+  return { positions, prices, loading, refreshing, load, refreshPrices, add, update, remove, close, reopen };
 }

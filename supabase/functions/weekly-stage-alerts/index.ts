@@ -88,7 +88,7 @@ Deno.serve(async (req) => {
   try {
     // ── 1. Who follows what ────────────────────────────────────────────────
     const [{ data: positions, error: pe }, { data: watch, error: we }] = await Promise.all([
-      db.from('portfolio_positions').select('user_id, symbol, name, stop_loss'),
+      db.from('portfolio_positions').select('user_id, symbol, name, stop_loss').is('exit_date', null), // closed trades are journal history
       db.from('watchlist').select('user_id, symbol, name'),
     ]);
     if (pe || we) throw new Error((pe ?? we)!.message);

@@ -41,7 +41,11 @@ const RISK_NOTE: Record<string, string> = {
 function riskReading(rows: RiskRow[]): { tone: 'good' | 'mid' | 'bad'; title: string; text: string } | null {
   if (rows.length < 3) return null;
   const n = rows.filter((r) => r.refuge).length;
-  if (n <= 1) return { tone: 'good', title: 'Apetito por el riesgo', text: 'Los activos refugio no están en tendencia alcista: el dinero no está huyendo de la bolsa.' };
+  if (n === 0) return { tone: 'good', title: 'Apetito por el riesgo', text: 'Ningún activo refugio está en tendencia alcista: el dinero no está huyendo de la bolsa.' };
+  if (n === 1) {
+    const up = rows.find((r) => r.refuge)!;
+    return { tone: 'good', title: 'Apetito por el riesgo', text: `Solo uno de los ${rows.length} refugios sube (${up.name_es.toLowerCase()}): el dinero no está huyendo de la bolsa.` };
+  }
   if (n === 2) return { tone: 'mid', title: 'Señales mixtas', text: 'Dos de los cuatro refugios suben. No es una alarma, pero conviene mirar la amplitud antes de comprar.' };
   return { tone: 'bad', title: 'El dinero busca refugio', text: `${n} de los ${rows.length} refugios están en tendencia alcista. Suele acompañar a mercados débiles: Weinstein reduce compras y ajusta stops.` };
 }

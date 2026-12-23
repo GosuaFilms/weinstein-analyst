@@ -5,6 +5,7 @@
 export interface BriefInput {
   today: string;                                   // YYYY-MM-DD (UTC) the message is sent
   risk: { name: string; refuge: boolean }[];       // latest risk_gauge rows
+  weakRatios?: string[];                           // early-warning ratios reading 'weak' (Spanish names)
   riskDate: string | null;
   breadth: { pctAbove: number | null; pctStage2: number | null; scanDate: string } | null;
   scanDate: string | null;                         // latest stage2_snapshots date
@@ -66,6 +67,7 @@ export function buildOwnerBrief(i: BriefInput): string {
     const title = up.length <= 1 ? 'Apetito por el riesgo' : up.length === 2 ? 'Señales mixtas' : 'El dinero busca refugio';
     out.push(`<b>Riesgo:</b> ${title}${up.length ? ` (suben: ${up.map((r) => esc(r.name.toLowerCase())).join(', ')})` : ''}.`);
   }
+  if (i.weakRatios?.length) out.push(`<b>Alerta temprana:</b> ${i.weakRatios.map((n) => esc(n.toLowerCase())).join(' y ')} en deterioro.`);
   if (i.breadth) {
     const a = i.breadth.pctAbove, s = i.breadth.pctStage2;
     out.push(`<b>Mercado:</b> ${a != null ? `${Math.round(a)} %` : '—'} de valores sobre su MM30, ${s != null ? `${Math.round(s)} %` : '—'} en Etapa 2.`);

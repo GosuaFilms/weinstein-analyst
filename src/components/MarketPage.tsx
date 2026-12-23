@@ -18,6 +18,7 @@ interface Breadth {
 interface RiskRow {
   scan_date: string; symbol: string; name_es: string; stage: string | null;
   dist_pct: number | null; sma_trend: string | null; refuge: boolean;
+  kind?: string | null; signal?: string | null;
 }
 
 /** Latest day of the risk thermometer (gold, long bonds, dollar, volatility). */
@@ -25,8 +26,8 @@ async function loadRiskGauge(): Promise<RiskRow[]> {
   const { data: last } = await supabase.from('risk_gauge').select('scan_date').order('scan_date', { ascending: false }).limit(1).maybeSingle();
   if (!last) return [];
   const { data } = await supabase.from('risk_gauge')
-    .select('scan_date, symbol, name_es, stage, dist_pct, sma_trend, refuge').eq('scan_date', last.scan_date);
-  const order = ['GLD', 'TLT', 'UUP', 'VXX'];
+    .select('*').eq('scan_date', last.scan_date);
+  const order = ['GLD', 'TLT', 'UUP', 'VXX', 'HYG/IEF', 'XLY/XLP'];
   return ((data as RiskRow[]) ?? []).sort((a, b) => order.indexOf(a.symbol) - order.indexOf(b.symbol));
 }
 
@@ -35,6 +36,14 @@ const RISK_NOTE: Record<string, string> = {
   TLT: 'Suben cuando el dinero sale de la bolsa hacia lo seguro.',
   UUP: 'Un dólar fuerte suele frenar a la bolsa y a las materias primas.',
   VXX: 'Sube cuando el mercado se pone nervioso.',
+  'HYG/IEF': 'Bonos de empresas arriesgadas frente a bonos del Tesoro. Si cae, el crédito empieza a desconfiar.',
+  'XLY/XLP': 'Consumo que se puede aplazar frente a consumo básico. Si cae, el mercado se pone a la defensiva.',
+};
+
+const RATIO_SIGNAL: Record<string, { label: string; cls: string }> = {
+  healthy: { label: 'Sano', cls: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' },
+  weak: { label: 'Se deteriora', cls: 'bg-rose-500/15 text-rose-400 border-rose-500/30' },
+  neutral: { label: 'Sin señal clara', cls: 'bg-slate-500/15 text-slate-300 border-slate-500/30' },
 };
 
 /** Plain-language reading of the four shelter assets; null when too few were read. */
@@ -127,7 +136,8 @@ const Delta: React.FC<{ v: number | null }> = ({ v }) =>
 const MarketPage: React.FC = () => {
   const [rows, setRows] = useState<Breadth[]>([]);
   const [sectors, setSectors] = useState<SectorRow[]>([]);
-  const [risk, setRisk] = useState<RiskRow[]>([]);
+  const [gauge, setGauge] = useState<RiskRow[]>([]);
+  const risk = useMemo(() => gauge.filter((r) => r.kind !== 'ratio'), [gauge]);
   const [selected, setSelected] = useState('ALL');
   const [loading, setLoading] = useState(true);
 
@@ -142,7 +152,7 @@ const MarketPage: React.FC = () => {
       loadSectorRanking(),
       loadRiskGauge().catch(() => [] as RiskRow[]),
     ]).then(([{ data }, sr, rg]) => {
-      setRisk(rg);
+      setGauge(rg);
       setRows(((data as Breadth[]) ?? []).sort((a, b) => ORDER.indexOf(a.index_id) - ORDER.indexOf(b.index_id)));
       setSectors(sr);
       setLoading(false);
@@ -154,6 +164,7 @@ const MarketPage: React.FC = () => {
   const read = useMemo(() => (sel ? reading(sel) : null), [sel]);
   const toneCls = read?.tone === 'good' ? 'text-emerald-400' : read?.tone === 'bad' ? 'text-rose-400' : 'text-amber-400';
   const riskRead = useMemo(() => riskReading(risk), [risk]);
+  const ratios = gauge.filter((r) => r.kind === 'ratio');
   const riskCls = riskRead?.tone === 'good' ? 'text-emerald-400' : riskRead?.tone === 'bad' ? 'text-rose-400' : 'text-amber-400';
   const leaders = (region: 'US' | 'EU') => sectors.filter((s) => s.region === region && s.stage === 'STAGE_2').slice(0, 3);
 
@@ -269,8 +280,32 @@ const MarketPage: React.FC = () => {
                   </div>
                 ))}
               </div>
+              {ratios.length > 0 && (
+                <>
+                  <h3 className="text-white font-black mt-5 mb-1">Alerta temprana</h3>
+                  <p className="text-slate-400 text-xs mb-3">Dos cocientes que suelen flojear antes que el índice.</p>
+                  <div className="grid sm:grid-cols-2 gap-3">
+                    {ratios.map((r) => {
+                      const s = RATIO_SIGNAL[r.signal ?? 'neutral'] ?? RATIO_SIGNAL.neutral;
+                      return (
+                        <div key={r.symbol} className="rounded-xl border border-white/5 bg-white/[0.02] p-4">
+                          <div className="flex items-center justify-between gap-3 mb-1">
+                            <span className="text-white font-black">{r.name_es} <span className="text-slate-500 text-xs font-normal">· {r.symbol}</span></span>
+                            <span className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-full border ${s.cls}`}>{s.label}</span>
+                          </div>
+                          <div className="text-slate-400 text-xs mb-1.5">{RISK_NOTE[r.symbol]}</div>
+                          <div className="text-slate-500 text-[11px]">
+                            {r.dist_pct != null ? `${r.dist_pct > 0 ? '+' : ''}${Number(r.dist_pct).toFixed(1).replace('.', ',')} % frente a su MM30` : 'Sin dato de MM30'}
+                            {r.sma_trend ? ` · media ${r.sma_trend === 'rising' ? 'subiendo' : r.sma_trend === 'falling' ? 'bajando' : 'plana'}` : ''}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
               <p className="text-slate-500 text-[11px] mt-3">
-                Cierre del {fmtDate(risk[0].scan_date)}. Un refugio «sube» cuando cierra sobre una media de 30 semanas que también sube. Es contexto, no una señal de compra o venta.
+                Cierre del {fmtDate(risk[0].scan_date)}. Un refugio «sube» cuando cierra sobre una media de 30 semanas que también sube; un cociente está «sano» con esa misma regla y «se deteriora» cuando cierra bajo una media que baja. Es contexto, no una señal de compra o venta.
               </p>
             </section>
           )}

@@ -29,7 +29,7 @@ Deno.serve(async (req) => {
   const adminEmail = (Deno.env.get('ADMIN_EMAILS') ?? '').split(',')[0]?.trim().toLowerCase();
 
   const [risk, breadth, breakouts, entries, exits, owner, dipPeak] = await Promise.all([
-    riskDate ? db.from('risk_gauge').select('name_es, refuge').eq('scan_date', riskDate) : Promise.resolve({ data: [] }),
+    riskDate ? db.from('risk_gauge').select('name_es, refuge, kind, signal').eq('scan_date', riskDate) : Promise.resolve({ data: [] }),
     db.from('market_breadth').select('pct_above, pct_stage2, scan_date').eq('index_id', 'ALL').maybeSingle(),
     scanDate ? db.from('base_breakouts').select('symbol, name').eq('detected_on', scanDate).is('failed_on', null) : Promise.resolve({ data: [] }),
     scanDate ? db.from('track_signals').select('symbol, name').eq('entry_date', scanDate) : Promise.resolve({ data: [] }),
@@ -51,7 +51,8 @@ Deno.serve(async (req) => {
   const input: BriefInput = {
     today, scanDate, sectorDate, riskDate,
     // deno-lint-ignore no-explicit-any
-    risk: ((risk.data ?? []) as any[]).map((r) => ({ name: r.name_es, refuge: !!r.refuge })),
+    risk: ((risk.data ?? []) as any[]).filter((r) => r.kind !== 'ratio').map((r) => ({ name: r.name_es, refuge: !!r.refuge })),
+    weakRatios: ((risk.data ?? []) as any[]).filter((r) => r.kind === 'ratio' && r.signal === 'weak').map((r) => r.name_es),
     breadth: b ? { pctAbove: b.pct_above != null ? Number(b.pct_above) : null, pctStage2: b.pct_stage2 != null ? Number(b.pct_stage2) : null, scanDate: b.scan_date } : null,
     // deno-lint-ignore no-explicit-any
     breakouts: (breakouts.data ?? []) as any[], entries: (entries.data ?? []) as any[],

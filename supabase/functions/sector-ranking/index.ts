@@ -10,10 +10,10 @@
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { handleCors, jsonResponse } from '../_shared/cors.ts';
-import { getTechnicalSnapshot, tdRequest, toTdRef } from '../_shared/marketData.ts';
+import { getTechnicalSnapshot, getWeeklyBars, tdRequest, toTdRef } from '../_shared/marketData.ts';
 import { classifyStage } from '../_shared/weinstein.ts';
 import { SECTORS, REGION_BENCHMARK, sectorEtfOf, sectorByEtf } from '../_shared/sectors.ts';
-import { RISK_ASSETS, isRefuge, riskRegime } from '../_shared/risk.ts';
+import { RISK_ASSETS, RISK_RATIOS, isRefuge, ratioReading, riskRegime } from '../_shared/risk.ts';
 
 const STAGE_ORDER: Record<string, number> = { STAGE_2: 0, STAGE_1: 1, STAGE_3: 2, STAGE_4: 3 };
 
@@ -85,16 +85,33 @@ Deno.serve(async (req) => {
       return null;
     }
   }))).filter((r): r is NonNullable<typeof r> => r !== null);
+  // Early-warning ratios (credit, cyclicals vs defensives). Same table, kind = 'ratio'.
+  const ratios = (await Promise.all(RISK_RATIOS.map(async (q) => {
+    try {
+      const [n, d] = await Promise.all([getWeeklyBars(toTdRef(q.num)!), getWeeklyBars(toTdRef(q.den)!)]);
+      const rd = ratioReading(n, d);
+      if (!rd) throw new Error('not enough shared weeks');
+      return {
+        scan_date: today, symbol: q.symbol, name_es: q.es, name_en: q.en, kind: 'ratio', stage: null,
+        dist_pct: rd.distPct, sma_trend: rd.smaTrend, price: rd.ratio, refuge: false, signal: rd.signal,
+      };
+    } catch (e) {
+      console.warn(`[sector-ranking] ratio ${q.symbol}: ${(e as Error).message}`);
+      return null;
+    }
+  }))).filter((r): r is NonNullable<typeof r> => r !== null);
   let riskError: string | null = null;
-  if (risk.length) {
-    const { error } = await db.from('risk_gauge').upsert(risk, { onConflict: 'scan_date,symbol' });
+  if (risk.length || ratios.length) {
+    const all = [...risk.map((r) => ({ ...r, kind: 'asset', signal: null as string | null })), ...ratios];
+    const { error } = await db.from('risk_gauge').upsert(all, { onConflict: 'scan_date,symbol' });
     if (error) { riskError = error.message; console.error(`[sector-ranking] risk_gauge: ${error.message}`); }
   }
 
   return jsonResponse({
     ok: true, date: today, stored: rows.length, failed: SECTORS.length - rows.length,
     risk: { stored: riskError ? 0 : risk.length, failed: RISK_ASSETS.length - risk.length, error: riskError,
-      regime: riskRegime(risk.map((r) => r.refuge)), refuges: risk.filter((r) => r.refuge).map((r) => r.symbol) },
+      regime: riskRegime(risk.map((r) => r.refuge)), refuges: risk.filter((r) => r.refuge).map((r) => r.symbol),
+      ratios: ratios.map((r) => `${r.symbol} ${r.signal}`), ratios_failed: RISK_RATIOS.length - ratios.length },
     top: rows.filter((r) => r.rank <= 3).sort((a, b) => a.region.localeCompare(b.region) || a.rank - b.rank)
       .map((r) => `${r.region} ${r.rank}. ${r.name_es} ${r.stage} RS ${r.rs?.toFixed(1)}`),
   });

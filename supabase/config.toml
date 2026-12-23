@@ -128,3 +128,6 @@ verify_jwt = false
 
 [functions.instagram-daily]
 verify_jwt = false
+
+[functions.owner-brief]
+verify_jwt = false

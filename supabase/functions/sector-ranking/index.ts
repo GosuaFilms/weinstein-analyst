@@ -3,6 +3,7 @@
 // ETFs (11 US, 17 STOXX Europe 600) with the same Weinstein rules as stocks, with
 // Mansfield RS against S&P 500 / STOXX 600, ranks them per region (Stage 2 first,
 // then Stage 1, 3, 4; within a stage by RS) and stores the day in sector_ranking.
+// It also reads the four shelter assets of the risk thermometer (risk_gauge).
 //
 // Auth: x-cron-secret. Body: {} → run · { action: 'map', symbols } → sector of each
 // ticker (read-only) · { action: 'probe', path, symbols } → raw Twelve Data check.
@@ -12,6 +13,7 @@ import { handleCors, jsonResponse } from '../_shared/cors.ts';
 import { getTechnicalSnapshot, tdRequest, toTdRef } from '../_shared/marketData.ts';
 import { classifyStage } from '../_shared/weinstein.ts';
 import { SECTORS, REGION_BENCHMARK, sectorEtfOf, sectorByEtf } from '../_shared/sectors.ts';
+import { RISK_ASSETS, isRefuge, riskRegime } from '../_shared/risk.ts';
 
 const STAGE_ORDER: Record<string, number> = { STAGE_2: 0, STAGE_1: 1, STAGE_3: 2, STAGE_4: 3 };
 
@@ -69,8 +71,30 @@ Deno.serve(async (req) => {
     const { error } = await db.from('sector_ranking').upsert(rows, { onConflict: 'scan_date,etf' });
     if (error) return jsonResponse({ error: error.message }, 500);
   }
+  // Risk thermometer. A failure here never undoes the sector ranking above.
+  const risk = (await Promise.all(RISK_ASSETS.map(async (a) => {
+    try {
+      const snap = await getTechnicalSnapshot(a.symbol, 30, { benchmark: REGION_BENCHMARK.US });
+      return {
+        scan_date: today, symbol: a.symbol, name_es: a.es, name_en: a.en,
+        stage: classifyStage(snap).stage, dist_pct: snap.distanceFromSMA30Pct, sma_trend: snap.sma30Trend,
+        price: snap.currentPrice, refuge: isRefuge(snap.distanceFromSMA30Pct, snap.sma30Trend),
+      };
+    } catch (e) {
+      console.warn(`[sector-ranking] risk ${a.symbol}: ${(e as Error).message}`);
+      return null;
+    }
+  }))).filter((r): r is NonNullable<typeof r> => r !== null);
+  let riskError: string | null = null;
+  if (risk.length) {
+    const { error } = await db.from('risk_gauge').upsert(risk, { onConflict: 'scan_date,symbol' });
+    if (error) { riskError = error.message; console.error(`[sector-ranking] risk_gauge: ${error.message}`); }
+  }
+
   return jsonResponse({
     ok: true, date: today, stored: rows.length, failed: SECTORS.length - rows.length,
+    risk: { stored: riskError ? 0 : risk.length, failed: RISK_ASSETS.length - risk.length, error: riskError,
+      regime: riskRegime(risk.map((r) => r.refuge)), refuges: risk.filter((r) => r.refuge).map((r) => r.symbol) },
     top: rows.filter((r) => r.rank <= 3).sort((a, b) => a.region.localeCompare(b.region) || a.rank - b.rank)
       .map((r) => `${r.region} ${r.rank}. ${r.name_es} ${r.stage} RS ${r.rs?.toFixed(1)}`),
   });

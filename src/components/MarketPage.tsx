@@ -15,6 +15,37 @@ interface Breadth {
   series: { t: number[]; above: number[]; up: number[] };
 }
 
+interface RiskRow {
+  scan_date: string; symbol: string; name_es: string; stage: string | null;
+  dist_pct: number | null; sma_trend: string | null; refuge: boolean;
+}
+
+/** Latest day of the risk thermometer (gold, long bonds, dollar, volatility). */
+async function loadRiskGauge(): Promise<RiskRow[]> {
+  const { data: last } = await supabase.from('risk_gauge').select('scan_date').order('scan_date', { ascending: false }).limit(1).maybeSingle();
+  if (!last) return [];
+  const { data } = await supabase.from('risk_gauge')
+    .select('scan_date, symbol, name_es, stage, dist_pct, sma_trend, refuge').eq('scan_date', last.scan_date);
+  const order = ['GLD', 'TLT', 'UUP', 'VXX'];
+  return ((data as RiskRow[]) ?? []).sort((a, b) => order.indexOf(a.symbol) - order.indexOf(b.symbol));
+}
+
+const RISK_NOTE: Record<string, string> = {
+  GLD: 'Sube cuando hay miedo, pero también con la inflación.',
+  TLT: 'Suben cuando el dinero sale de la bolsa hacia lo seguro.',
+  UUP: 'Un dólar fuerte suele frenar a la bolsa y a las materias primas.',
+  VXX: 'Sube cuando el mercado se pone nervioso.',
+};
+
+/** Plain-language reading of the four shelter assets; null when too few were read. */
+function riskReading(rows: RiskRow[]): { tone: 'good' | 'mid' | 'bad'; title: string; text: string } | null {
+  if (rows.length < 3) return null;
+  const n = rows.filter((r) => r.refuge).length;
+  if (n <= 1) return { tone: 'good', title: 'Apetito por el riesgo', text: 'Los activos refugio no están en tendencia alcista: el dinero no está huyendo de la bolsa.' };
+  if (n === 2) return { tone: 'mid', title: 'Señales mixtas', text: 'Dos de los cuatro refugios suben. No es una alarma, pero conviene mirar la amplitud antes de comprar.' };
+  return { tone: 'bad', title: 'El dinero busca refugio', text: `${n} de los ${rows.length} refugios están en tendencia alcista. Suele acompañar a mercados débiles: Weinstein reduce compras y ajusta stops.` };
+}
+
 const LABEL: Record<string, string> = { ...INDEX_LABEL, ALL: 'Todos los índices' };
 const ORDER = ['ALL', ...INDEX_ORDER];
 const fmtPct = (v: number | null | undefined) => (v == null ? '—' : `${Number(v).toFixed(0)} %`);
@@ -92,6 +123,7 @@ const Delta: React.FC<{ v: number | null }> = ({ v }) =>
 const MarketPage: React.FC = () => {
   const [rows, setRows] = useState<Breadth[]>([]);
   const [sectors, setSectors] = useState<SectorRow[]>([]);
+  const [risk, setRisk] = useState<RiskRow[]>([]);
   const [selected, setSelected] = useState('ALL');
   const [loading, setLoading] = useState(true);
 
@@ -104,7 +136,9 @@ const MarketPage: React.FC = () => {
     Promise.all([
       supabase.from('market_breadth').select('*'),
       loadSectorRanking(),
-    ]).then(([{ data }, sr]) => {
+      loadRiskGauge().catch(() => [] as RiskRow[]),
+    ]).then(([{ data }, sr, rg]) => {
+      setRisk(rg);
       setRows(((data as Breadth[]) ?? []).sort((a, b) => ORDER.indexOf(a.index_id) - ORDER.indexOf(b.index_id)));
       setSectors(sr);
       setLoading(false);
@@ -115,6 +149,8 @@ const MarketPage: React.FC = () => {
   const sel = rows.find((r) => r.index_id === selected) ?? all;
   const read = useMemo(() => (sel ? reading(sel) : null), [sel]);
   const toneCls = read?.tone === 'good' ? 'text-emerald-400' : read?.tone === 'bad' ? 'text-rose-400' : 'text-amber-400';
+  const riskRead = useMemo(() => riskReading(risk), [risk]);
+  const riskCls = riskRead?.tone === 'good' ? 'text-emerald-400' : riskRead?.tone === 'bad' ? 'text-rose-400' : 'text-amber-400';
   const leaders = (region: 'US' | 'EU') => sectors.filter((s) => s.region === region && s.stage === 'STAGE_2').slice(0, 3);
 
   return (
@@ -204,6 +240,34 @@ const MarketPage: React.FC = () => {
                   )}
                 </div>
               ))}
+            </section>
+          )}
+
+          {riskRead && (
+            <section className="rounded-2xl border border-white/5 bg-white/[0.02] p-5 sm:p-6 mb-6">
+              <div className="text-slate-500 text-xs font-bold uppercase tracking-wider">Termómetro de riesgo</div>
+              <div className={`text-2xl font-black ${riskCls} mb-1`}>{riskRead.title}</div>
+              <p className="text-slate-300 leading-relaxed mb-4">{riskRead.text}</p>
+              <div className="grid sm:grid-cols-2 gap-3">
+                {risk.map((r) => (
+                  <div key={r.symbol} className="rounded-xl border border-white/5 bg-white/[0.02] p-4">
+                    <div className="flex items-center justify-between gap-3 mb-1">
+                      <span className="text-white font-black">{r.name_es} <span className="text-slate-500 text-xs font-normal">· {r.symbol}</span></span>
+                      <span className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-full border ${r.refuge ? 'bg-rose-500/15 text-rose-400 border-rose-500/30' : 'bg-slate-500/15 text-slate-300 border-slate-500/30'}`}>
+                        {r.refuge ? 'Sube' : 'Sin tendencia alcista'}
+                      </span>
+                    </div>
+                    <div className="text-slate-400 text-xs mb-1.5">{RISK_NOTE[r.symbol]}</div>
+                    <div className="text-slate-500 text-[11px]">
+                      {r.dist_pct != null ? `${r.dist_pct > 0 ? '+' : ''}${Number(r.dist_pct).toFixed(1).replace('.', ',')} % frente a su MM30` : 'Sin dato de MM30'}
+                      {r.sma_trend ? ` · media ${r.sma_trend === 'rising' ? 'subiendo' : r.sma_trend === 'falling' ? 'bajando' : 'plana'}` : ''}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <p className="text-slate-500 text-[11px] mt-3">
+                Cierre del {fmtDate(risk[0].scan_date)}. Un refugio «sube» cuando cierra sobre una media de 30 semanas que también sube. Es contexto, no una señal de compra o venta.
+              </p>
             </section>
           )}
 

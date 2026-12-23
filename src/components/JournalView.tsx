@@ -115,7 +115,7 @@ const JournalView: React.FC<Props> = ({ closed, es, onReopen, onRemove }) => {
               <div key={p.id} className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-3 flex flex-wrap items-center gap-x-4 gap-y-1">
                 <div className="min-w-[120px]">
                   <p className="font-black text-slate-900 dark:text-white">{p.symbol}</p>
-                  <p className="text-[10px] text-slate-400">{src}{why ? ` · ${why}` : ''}</p>
+                  <p className="text-[10px] text-slate-400">{src}{why ? ` · ${why}` : ''}{p.broker ? ` · ${p.broker}` : ''}</p>
                 </div>
                 <p className="text-xs text-slate-500 tabular-nums">
                   {p.entryDate} → {p.exitDate} · {r.days} {es ? 'días' : 'days'}<br />

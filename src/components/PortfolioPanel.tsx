@@ -43,6 +43,8 @@ interface AddFormProps {
     symbol: string; name: string; currency: string;
     entryPrice: number; shares: number; entryDate: string;
     stopLoss: number | null; notes: string; source: string | null;
+    fees: number; broker: string | null;
+    closeData?: CloseData;   // set when the trade was already sold: it goes straight to the journal
   }) => Promise<void>;
   onCancel: () => void;
   es: boolean;
@@ -56,6 +58,14 @@ const AddPositionForm: React.FC<AddFormProps> = ({ onAdd, onCancel, es }) => {
   const [stopLoss, setStopLoss] = useState('');
   const [notes, setNotes] = useState('');
   const [source, setSource] = useState('');
+  const [currency, setCurrency] = useState('USD');
+  const [buyFee, setBuyFee] = useState('');
+  const [broker, setBroker] = useState('');
+  const [sold, setSold] = useState(false);
+  const [exitPrice, setExitPrice] = useState('');
+  const [exitDate, setExitDate] = useState(new Date().toISOString().slice(0, 10));
+  const [exitReason, setExitReason] = useState('manual');
+  const [sellFee, setSellFee] = useState('');
   // Size helper: capital and risk are remembered in this browser only.
   const [capital, setCapital] = useState(() => { try { return localStorage.getItem('as.size.capital') ?? ''; } catch { return ''; } });
   const [riskPct, setRiskPct] = useState(() => { try { return localStorage.getItem('as.size.risk') ?? '1'; } catch { return '1'; } });
@@ -73,19 +83,35 @@ const AddPositionForm: React.FC<AddFormProps> = ({ onAdd, onCancel, es }) => {
       setError(es ? 'Precio y acciones deben ser números positivos.' : 'Price and shares must be positive numbers.');
       return;
     }
+    const bf = buyFee.trim() ? parseFloat(buyFee) : 0;
+    const sf = sellFee.trim() ? parseFloat(sellFee) : 0;
+    if (isNaN(bf) || bf < 0 || isNaN(sf) || sf < 0) {
+      setError(es ? 'Las comisiones deben ser cero o un número positivo.' : 'Fees must be zero or a positive number.');
+      return;
+    }
+    let closeData: CloseData | undefined;
+    if (sold) {
+      const xp = parseFloat(exitPrice);
+      if (isNaN(xp) || xp <= 0) { setError(es ? 'Indica el precio de venta.' : 'Enter the sale price.'); return; }
+      if (!exitDate || exitDate < entryDate) { setError(es ? 'La fecha de venta no puede ser anterior a la de compra.' : 'The sale date cannot be before the purchase date.'); return; }
+      closeData = { exitPrice: xp, exitDate, exitReason, fees: bf + sf };
+    }
     setError(null);
     setSubmitting(true);
     try {
       await onAdd({
         symbol: symbol.trim().toUpperCase(),
         name: '',
-        currency: 'USD',
+        currency,
         entryPrice: ep,
         shares: sh,
         entryDate,
         stopLoss: stopLoss ? parseFloat(stopLoss) : null,
         notes,
         source: source || null,
+        fees: bf,
+        broker: broker.trim() || null,
+        closeData,
       });
     } catch (err) {
       setError((err as Error).message);
@@ -162,6 +188,23 @@ const AddPositionForm: React.FC<AddFormProps> = ({ onAdd, onCancel, es }) => {
           />
         </div>
         <div>
+          <label htmlFor="pos-currency" className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">{es ? 'Moneda' : 'Currency'}</label>
+          <select id="pos-currency" value={currency} onChange={e => setCurrency(e.target.value)} className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-emerald-500/50 outline-none">
+            {['USD', 'EUR', 'GBP', 'CHF'].map(c => <option key={c} value={c}>{c}</option>)}
+          </select>
+        </div>
+        <div>
+          <label htmlFor="pos-buyfee" className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">{es ? 'Comisión de compra' : 'Buy fee'}</label>
+          <input id="pos-buyfee" type="number" step="any" min="0" placeholder="0" value={buyFee} onChange={e => setBuyFee(e.target.value)} className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-emerald-500/50 outline-none" />
+        </div>
+        <div>
+          <label htmlFor="pos-broker" className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">{es ? 'Bróker' : 'Broker'}</label>
+          <input id="pos-broker" type="text" list="pos-brokers" placeholder={es ? 'Opcional' : 'Optional'} value={broker} onChange={e => setBroker(e.target.value)} className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-emerald-500/50 outline-none" />
+          <datalist id="pos-brokers">
+            {['DEGIRO', 'Interactive Brokers', 'Bit2Me', 'Coinbase'].map(b => <option key={b} value={b} />)}
+          </datalist>
+        </div>
+        <div>
           <label htmlFor="pos-source" className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">
             {es ? 'Origen de la idea' : 'Idea source'}
           </label>
@@ -182,6 +225,35 @@ const AddPositionForm: React.FC<AddFormProps> = ({ onAdd, onCancel, es }) => {
             onChange={e => setNotes(e.target.value)}
           />
         </div>
+      </div>
+
+      <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white/60 dark:bg-slate-900/40 p-3">
+        <label className="flex items-center gap-2 text-sm font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
+          <input type="checkbox" checked={sold} onChange={e => setSold(e.target.checked)} className="w-4 h-4" />
+          {es ? 'Ya la he vendido (apuntar también la venta)' : 'Already sold (record the sale too)'}
+        </label>
+        {sold && (
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-3">
+            <div>
+              <label htmlFor="pos-exitprice" className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">{es ? 'Precio de venta' : 'Sale price'} *</label>
+              <input id="pos-exitprice" type="number" step="any" min="0.000001" value={exitPrice} onChange={e => setExitPrice(e.target.value)} className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-emerald-500/50 outline-none" />
+            </div>
+            <div>
+              <label htmlFor="pos-exitdate" className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">{es ? 'Fecha de venta' : 'Sale date'}</label>
+              <input id="pos-exitdate" type="date" value={exitDate} onChange={e => setExitDate(e.target.value)} className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-emerald-500/50 outline-none" />
+            </div>
+            <div>
+              <label htmlFor="pos-exitreason" className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">{es ? 'Motivo' : 'Reason'}</label>
+              <select id="pos-exitreason" value={exitReason} onChange={e => setExitReason(e.target.value)} className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-emerald-500/50 outline-none">
+                {EXIT_REASONS.map(r => <option key={r} value={r}>{EXIT_LABEL[r][es ? 'es' : 'en']}</option>)}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="pos-sellfee" className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">{es ? 'Comisión de venta' : 'Sell fee'}</label>
+              <input id="pos-sellfee" type="number" step="any" min="0" placeholder="0" value={sellFee} onChange={e => setSellFee(e.target.value)} className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-emerald-500/50 outline-none" />
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white/60 dark:bg-slate-900/40 p-3">
@@ -229,7 +301,7 @@ const AddPositionForm: React.FC<AddFormProps> = ({ onAdd, onCancel, es }) => {
         </button>
         <button type="submit" disabled={submitting} className="px-6 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-black rounded-xl text-sm transition-all flex items-center gap-2">
           {submitting ? <i className="fas fa-circle-notch animate-spin"></i> : <i className="fas fa-plus"></i>}
-          {es ? 'Añadir Posición' : 'Add Position'}
+          {sold ? (es ? 'Guardar en el diario' : 'Save to journal') : (es ? 'Añadir Posición' : 'Add Position')}
         </button>
       </div>
     </form>
@@ -256,7 +328,7 @@ const PositionCard: React.FC<CardProps> = ({ pos, priceData, es, onAnalyze, onRe
   const [exitPrice, setExitPrice] = useState('');
   const [exitDate, setExitDate] = useState(new Date().toISOString().slice(0, 10));
   const [exitReason, setExitReason] = useState('manual');
-  const [fees, setFees] = useState('');
+  const [fees, setFees] = useState(pos.fees ? String(pos.fees) : '');
   const [closeError, setCloseError] = useState<string | null>(null);
 
   const submitClose = async (e: React.FormEvent) => {
@@ -417,7 +489,7 @@ const PositionCard: React.FC<CardProps> = ({ pos, priceData, es, onAnalyze, onRe
               </select>
             </div>
             <div>
-              <label htmlFor={`exit-fees-${pos.id}`} className="block text-[10px] text-slate-500 mb-1">{es ? 'Comisiones (compra + venta)' : 'Fees (buy + sell)'}</label>
+              <label htmlFor={`exit-fees-${pos.id}`} className="block text-[10px] text-slate-500 mb-1">{es ? 'Comisiones totales (compra + venta)' : 'Total fees (buy + sell)'}</label>
               <input id={`exit-fees-${pos.id}`} type="number" step="any" min="0" value={fees} onChange={e => setFees(e.target.value)} placeholder="0"
                 className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1.5 text-sm outline-none" />
             </div>
@@ -491,9 +563,10 @@ const PortfolioPanel: React.FC<Props> = ({ language, onAnalyze, onClose }) => {
   const totalPnLPct = totalCost > 0 ? (totalPnL / totalCost) * 100 : 0;
   const hasPrices = positions.some(p => prices[p.symbol]?.price != null);
 
-  const handleAdd = async (pos: Parameters<typeof add>[0]) => {
+  const handleAdd = async ({ closeData, ...pos }: Parameters<typeof add>[0] & { closeData?: CloseData }) => {
     const newPos = await add(pos);
     setShowAddForm(false);
+    if (closeData) { await close(newPos.id, closeData); setTab('journal'); return; }
     // Fetch price for the new position
     refreshPrices([newPos]);
   };

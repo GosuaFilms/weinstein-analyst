@@ -18,7 +18,8 @@ export interface PortfolioPosition {
   exitPrice: number | null;
   exitDate: string | null;
   exitReason: string | null;
-  fees: number;
+  fees: number;            // total commissions so far (buy, plus sell once closed)
+  broker: string | null;
 }
 
 export interface CloseData { exitPrice: number; exitDate: string; exitReason: string; fees: number }
@@ -30,7 +31,7 @@ export interface PriceData {
   error?: string;
 }
 
-type NewPosition = Omit<PortfolioPosition, 'id' | 'createdAt' | 'exitPrice' | 'exitDate' | 'exitReason' | 'fees'>;
+type NewPosition = Omit<PortfolioPosition, 'id' | 'createdAt' | 'exitPrice' | 'exitDate' | 'exitReason'>;
 
 function toPosition(row: Record<string, unknown>): PortfolioPosition {
   return {
@@ -49,6 +50,7 @@ function toPosition(row: Record<string, unknown>): PortfolioPosition {
     exitDate: (row.exit_date as string) ?? null,
     exitReason: (row.exit_reason as string) ?? null,
     fees: Number(row.fees ?? 0),
+    broker: (row.broker as string) ?? null,
   };
 }
 
@@ -107,6 +109,8 @@ export function usePortfolio() {
         stop_loss: pos.stopLoss ?? null,
         notes: pos.notes,
         source: pos.source ?? null,
+        fees: pos.fees || 0,
+        broker: pos.broker || null,
       })
       .select()
       .single();

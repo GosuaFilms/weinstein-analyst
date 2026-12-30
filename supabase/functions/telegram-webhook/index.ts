@@ -80,7 +80,7 @@ Deno.serve(async (req) => {
   if (text.startsWith('/start')) {
     await sendTelegramMessage(
       chatId,
-      `👋 <b>Weinstein Analyst Bot</b>\n\n` +
+      `👋 <b>Alpha Stage</b>\n\n` +
       `Para vincular tu cuenta, ve a la app → panel de Alertas → <b>Conectar Telegram</b> y envía el código que te dé.\n\n` +
       `Ejemplo: <code>/start ABC123</code>`,
       botToken,

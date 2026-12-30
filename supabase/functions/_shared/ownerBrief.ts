@@ -8,7 +8,8 @@ export interface BriefInput {
   weakRatios?: string[];                           // early-warning ratios reading 'weak' (Spanish names)
   riskDate: string | null;
   breadth: { pctAbove: number | null; pctStage2: number | null; scanDate: string } | null;
-  scanDate: string | null;                         // latest stage2_snapshots date
+  scanDate: string | null;                         // latest stage2_snapshots date before today
+  indices?: { id: string; scanDate: string }[];    // last night each index was scanned AND closed (market_breadth)
   sectorDate: string | null;
   breakouts: { symbol: string; name: string }[];   // detected on scanDate
   entries: { symbol: string; name: string }[];     // track record entries opened on scanDate
@@ -35,6 +36,25 @@ const dmy = (iso: string) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
 const list = (xs: { symbol: string; name: string }[], max = 6) =>
   xs.slice(0, max).map((x) => esc(x.symbol)).join(', ') + (xs.length > max ? ` y ${xs.length - max} más` : '');
 
+const INDEX_NAMES: Record<string, string> = {
+  IBEX35: 'IBEX 35', SP100: 'S&P 100', NASDAQ50: 'NASDAQ', DAX40: 'DAX 40', CAC40: 'CAC 40', FTSE100: 'FTSE 100', EUROSTOXX50: 'Euro Stoxx 50',
+};
+
+/** The night's scan left something out: some index, or everything after the scan itself.
+ *  Having rows of that night is not enough: on 2026-12-28 it was cut after four of the seven. */
+export function scanGap(scanDate: string | null, indices: { id: string; scanDate: string }[]): string | null {
+  if (!scanDate) return null;
+  // An index retired from the scan keeps its old row: after 10 weekdays it is no longer news
+  const active = indices.filter((x) => weekdaysBehind(x.scanDate, scanDate) <= 10);
+  const missing = active.filter((x) => x.scanDate < scanDate);
+  if (!missing.length) return null;
+  if (missing.length === active.length) {
+    const last = missing.map((x) => x.scanDate).sort().at(-1)!;
+    return `Alpha Stage: el escaneo del ${dmy(scanDate)} se cortó. El historial y las fichas siguen con datos del ${dmy(last)}.`;
+  }
+  return `Alpha Stage: el ${dmy(scanDate)} quedó sin escanear ${missing.map((x) => esc(INDEX_NAMES[x.id] ?? x.id)).join(', ')}.`;
+}
+
 /** Warnings about apps that have not updated. Empty when everything is on time. */
 export function healthWarnings(i: BriefInput): string[] {
   const w: string[] = [];
@@ -45,6 +65,8 @@ export function healthWarnings(i: BriefInput): string[] {
     if (behind > tolerance) w.push(`${label}: último dato del ${dmy(date)} (${behind} días hábiles).`);
   };
   late('Alpha Stage · escáner', i.scanDate, 1);
+  const gap = scanGap(i.scanDate, i.indices ?? []);
+  if (gap) w.push(gap);
   late('Alpha Stage · sectores', i.sectorDate, 1);
   late('Alpha Stage · termómetro de riesgo', i.riskDate, 1);
   // Dip & Peak follows the US calendar: one extra day of margin for market holidays.
@@ -80,6 +102,5 @@ export function buildOwnerBrief(i: BriefInput): string {
   if (i.portfolio) out.push(`• Tu cartera: ${i.portfolio.open} abiertas, ${i.portfolio.closed} en el diario.`);
 
   if (i.dipPeakDate) out.push(`\n<b>Dip &amp; Peak:</b> datos del ${dmy(i.dipPeakDate)}. Su resumen llega aparte por Telegram.`);
-  out.push('\n<i>FARO 25 vive en tu Mac y no aparece aquí: si falla, te avisa el propio Mac.</i>');
   return out.join('\n');
 }

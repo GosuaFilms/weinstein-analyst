@@ -25,12 +25,20 @@ Deno.serve(async (req) => {
   // deno-lint-ignore no-explicit-any
   const maxDate = async (table: string): Promise<string | null> => ((await db.from(table).select('scan_date').order('scan_date', { ascending: false }).limit(1).maybeSingle()).data as any)?.scan_date ?? null;
 
-  const [scanDate, sectorDate, riskDate] = await Promise.all([maxDate('stage2_snapshots'), maxDate('sector_ranking'), maxDate('risk_gauge')]);
+  // Last night's scan: a manual refresh early this morning would leave rows of today without closing the day
+  const lastScan = async (): Promise<string | null> => {
+    const { data } = await db.from('stage2_snapshots').select('scan_date').lt('scan_date', today).order('scan_date', { ascending: false }).limit(1).maybeSingle();
+    // deno-lint-ignore no-explicit-any
+    return (data as any)?.scan_date ?? null;
+  };
+
+  const [scanDate, sectorDate, riskDate] = await Promise.all([lastScan(), maxDate('sector_ranking'), maxDate('risk_gauge')]);
   const adminEmail = (Deno.env.get('ADMIN_EMAILS') ?? '').split(',')[0]?.trim().toLowerCase();
 
-  const [risk, breadth, breakouts, entries, exits, owner, dipPeak] = await Promise.all([
+  const [risk, breadth, indices, breakouts, entries, exits, owner, dipPeak] = await Promise.all([
     riskDate ? db.from('risk_gauge').select('name_es, refuge, kind, signal').eq('scan_date', riskDate) : Promise.resolve({ data: [] }),
     db.from('market_breadth').select('pct_above, pct_stage2, scan_date').eq('index_id', 'ALL').maybeSingle(),
+    db.from('market_breadth').select('index_id, scan_date').neq('index_id', 'ALL'),
     scanDate ? db.from('base_breakouts').select('symbol, name').eq('detected_on', scanDate).is('failed_on', null) : Promise.resolve({ data: [] }),
     scanDate ? db.from('track_signals').select('symbol, name').eq('entry_date', scanDate) : Promise.resolve({ data: [] }),
     scanDate ? db.from('track_signals').select('symbol, name, exit_reason').eq('exit_date', scanDate) : Promise.resolve({ data: [] }),
@@ -50,6 +58,8 @@ Deno.serve(async (req) => {
   const b = breadth.data as any;
   const input: BriefInput = {
     today, scanDate, sectorDate, riskDate,
+    // deno-lint-ignore no-explicit-any
+    indices: ((indices.data ?? []) as any[]).map((x) => ({ id: x.index_id, scanDate: x.scan_date })),
     // deno-lint-ignore no-explicit-any
     risk: ((risk.data ?? []) as any[]).filter((r) => r.kind !== 'ratio').map((r) => ({ name: r.name_es, refuge: !!r.refuge })),
     weakRatios: ((risk.data ?? []) as any[]).filter((r) => r.kind === 'ratio' && r.signal === 'weak').map((r) => r.name_es),

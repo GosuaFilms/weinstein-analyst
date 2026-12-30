@@ -47,6 +47,10 @@ interface Timing { warning: Ma10Warning | null; age: Stage2Age | null; plan: Ent
 
 function buildSystemInstruction(lang: 'es' | 'en', snap: TechnicalSnapshot | null, stageHint: string, sector: SectorContext | null, timing: Timing): string {
   const langName = lang === 'es' ? 'Spanish' : 'English';
+  // The risk of the trade is counted from where one would buy, not from today's price
+  const riskPct = snap?.entryLevel && snap.suggestedStopLoss != null && snap.suggestedStopLoss < snap.entryLevel
+    ? (1 - snap.suggestedStopLoss / snap.entryLevel) * 100
+    : snap?.stopLossRiskPct ?? null;
   const anchor = snap
     ? `
 REAL-TIME TECHNICAL ANCHOR (source: Twelve Data — DO NOT invent prices):
@@ -72,7 +76,7 @@ REAL-TIME TECHNICAL ANCHOR (source: Twelve Data — DO NOT invent prices):
 - Multi-MA alignment (MA10w/30w/40w stack): ${snap.multiMaAlignment ?? 'N/A'} (bullish=all MAs correctly stacked & rising)
 - ATR14 weekly: ${snap.atr14Weekly?.toFixed(2) ?? 'N/A'} (${snap.atr14WeeklyPct?.toFixed(1) ?? 'N/A'}% of price)
 - Volume dry-up (last 3w all <85% avg): ${snap.volumeDryUp != null ? (snap.volumeDryUp ? 'YES ⚡' : 'no') : 'N/A'}
-- Suggested Weinstein stop-loss: ${snap.suggestedStopLoss?.toFixed(2) ?? 'N/A'} ${snap.currency} (basis: ${snap.stopLossBasis ?? 'N/A'}, risk ${snap.stopLossRiskPct?.toFixed(2) ?? 'N/A'}%)
+- Suggested Weinstein stop-loss: ${snap.suggestedStopLoss?.toFixed(2) ?? 'N/A'} ${snap.currency} (basis: ${snap.stopLossBasis ?? 'N/A'}, risk ${riskPct?.toFixed(1) ?? 'N/A'}% measured from ${riskPct !== snap.stopLossRiskPct ? `the entry level ${snap.entryLevel!.toFixed(2)}` : 'the current price'})
 - Recent swing-low (last 10w): ${snap.recentSwingLow?.toFixed(2) ?? 'N/A'}
 - Base resistance (highest weekly high of the 26w before the last 4w): ${snap.baseResistance?.toFixed(2) ?? 'N/A'}
 - Rule-based entry: ${snap.entryLevel != null ? `${snap.entryLevel.toFixed(2)} (${snap.entryBasis === 'pullback' ? 'pullback to the broken resistance' : 'breakout 1% above resistance'})` : 'N/A'}
@@ -104,7 +108,7 @@ Output STRICT JSON in ${langName} with this exact schema:
   "stopLoss": "Usa el suggestedStopLoss del anchor tal cual: stop inicial de Weinstein bajo el soporte (mínimo de la base o de la última corrección). Si el riesgo supera ~15%, dilo y sugiere posición menor o esperar un retroceso.",
   "verdict": "Frase corta de acción. Si cita un precio de entrada, el de la rule-based entry, no la resistencia",
   "verdictType": "BUY | SELL | WAIT | CLOSE",
-  "suggestedStrategy": "Plan en 3 o 4 frases seguidas y cortas (máximo 80 palabras), en texto corrido: sin letras, números de punto ni listas. Di en qué etapa está y si mercado y sector acompañan (si el benchmark NO está en Etapa 2, evitar largos); qué tiene que pasar para entrar y dónde va el stop; y solo el aviso más importante de estos: riesgo hasta el stop por encima del 15%, precio extendido (>15% sobre MM30) o aviso de la media de 50 sesiones, que es un aviso y nunca una venta. La entrada en dos mitades ya se muestra aparte con sus niveles: no la repitas. No des objetivos de precio."
+  "suggestedStrategy": "Plan en 3 o 4 frases seguidas y cortas (máximo 80 palabras), en texto corrido: sin letras, números de punto ni listas. Di en qué etapa está y si mercado y sector acompañan (si el benchmark NO está en Etapa 2, evitar largos); qué tiene que pasar para entrar y dónde va el stop; y solo el aviso más importante de estos: riesgo hasta el stop por encima del 15%, precio extendido (>15% sobre MM30) o aviso de la media de 50 sesiones, que es un aviso y nunca una venta. La entrada en dos mitades ya se muestra aparte con sus niveles: no la repitas. Si citas el riesgo, di que es desde la entrada y no lo califiques de asumible o aceptable. No des objetivos de precio."
 }
 Reglas estrictas (método Stan Weinstein):
 - NUNCA inventes precios: usa siempre el anchor.

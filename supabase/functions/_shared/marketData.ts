@@ -784,12 +784,40 @@ async function attachWeinsteinExtras(
   };
 }
 
+/**
+ * The running week's close when it is newer than the quote. During European sessions
+ * Twelve Data's quote can still be yesterday's close while the weekly candle already
+ * has today's price; without this, one analysis mixed both. null = the quote stands.
+ */
+export function newerThanQuote(
+  quote: Pick<TDQuote, 'close' | 'is_market_open' | 'last_quote_at' | 'timestamp'> | null,
+  bars: Pick<WeeklyBars, 'closes' | 'timestamps' | 'fetchedAt'>,
+): { price: number; at: string } | null {
+  const ts = quote?.last_quote_at ?? quote?.timestamp;
+  if (!quote?.is_market_open || !ts || !bars.closes.length) return null;
+  const fetched = new Date(bars.fetchedAt);
+  if (Number.isNaN(fetched.getTime())) return null;
+  const quoteDay = new Date(ts * 1000).toISOString().slice(0, 10);
+  if (quoteDay >= fetched.toISOString().slice(0, 10)) return null;
+  if (!isWeekInProgress(bars.timestamps[bars.timestamps.length - 1], fetched)) return null;
+  const price = bars.closes[bars.closes.length - 1];
+  return price === num(quote.close) ? null : { price, at: fetched.toISOString() };
+}
+
 /** Live price for one app ticker: a quote (1 credit), else the latest cached weekly close. */
 export async function getLivePrice(ticker: string): Promise<{ price: number | null; name: string; currency: string }> {
   const ref = toTdRef(ticker);
   if (!ref) throw new Error(`Ticker no reconocido: ${ticker}`);
   const q = await getQuote(ref);
-  if (q) return { price: num(q.close), name: q.name ?? ticker, currency: q.currency ?? 'USD' };
+  if (q) {
+    const day = (ts: number) => new Date(ts * 1000).toISOString().slice(0, 10);
+    const ts = q.last_quote_at ?? q.timestamp;
+    // Market open and a quote from another day: look at the running week too
+    const newer = q.is_market_open && ts && day(ts) < day(Date.now() / 1000)
+      ? newerThanQuote(q, await getWeeklyBars(ref, 10).catch(() => ({ closes: [], timestamps: [], fetchedAt: '' })))
+      : null;
+    return { price: newer?.price ?? num(q.close), name: q.name ?? ticker, currency: q.currency ?? 'USD' };
+  }
   const bars = await getWeeklyBars(ref, 60);
   return { price: bars.closes.at(-1) ?? null, name: bars.name ?? ticker, currency: bars.currency };
 }
@@ -850,11 +878,13 @@ export async function getTechnicalSnapshot(
   // Without a quote, the latest weekly close is the price and the change is week-on-week
   const lastClose = closes.at(-1) ?? NaN;
   const prevWeekClose = closes.at(-2) ?? NaN;
-  const currentPrice = quote ? num(quote.close) : lastClose;
-  const previousClose = quote ? num(quote.previous_close) : prevWeekClose;
-  const change = quote ? num(quote.change) : currentPrice - previousClose;
-  const changePercent = quote
-    ? num(quote.percent_change)
+  const newer = newerThanQuote(quote, bars);
+  const day = newer ? null : quote;   // the quote's daily fields belong to its own day
+  const currentPrice = newer ? newer.price : quote ? num(quote.close) : lastClose;
+  const previousClose = newer ? num(quote!.close) : quote ? num(quote.previous_close) : prevWeekClose;
+  const change = day ? num(day.change) : currentPrice - previousClose;
+  const changePercent = day
+    ? num(day.percent_change)
     : Number.isFinite(previousClose) && previousClose !== 0 ? (change / previousClose) * 100 : NaN;
 
   const base: TechnicalSnapshot = {
@@ -862,15 +892,15 @@ export async function getTechnicalSnapshot(
     name: quote?.name ?? bars.name ?? ticker,
     currency: bars.currency || quote?.currency || 'USD',
     currentPrice,
-    priceTimestamp: (quote?.last_quote_at ?? quote?.timestamp)
+    priceTimestamp: newer ? newer.at : (quote?.last_quote_at ?? quote?.timestamp)
       ? new Date((quote.last_quote_at ?? quote.timestamp!) * 1000).toISOString()
       : new Date((bars.timestamps.at(-1) ?? Date.now() / 1000) * 1000).toISOString(),
     marketOpen: quote ? (typeof quote.is_market_open === 'boolean' ? quote.is_market_open : null) : null,
     change,
     changePercent,
-    dayHigh: quote ? num(quote.high) : NaN,
-    dayLow: quote ? num(quote.low) : NaN,
-    open: quote ? num(quote.open) : NaN,
+    dayHigh: day ? num(day.high) : NaN,
+    dayLow: day ? num(day.low) : NaN,
+    open: day ? num(day.open) : NaN,
     previousClose,
     sma30Weekly: sma,
     distanceFromSMA30Pct: sma ? ((currentPrice - sma) / sma) * 100 : null,

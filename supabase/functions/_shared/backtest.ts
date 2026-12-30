@@ -15,8 +15,10 @@ export interface Stage2Period {
   active: boolean;
 }
 
+// Same rule as the stage classifier (weinstein.ts): close above a MM30 that has risen more
+// than 0.5 % in 5 weeks. It used to accept any rise in 4 weeks, so the page showed two ages.
 export const SMA_PERIOD = 30;
-const SLOPE_LOOKBACK = 4;
+const SLOPE_LOOKBACK = 5, SLOPE_PCT = 0.5;
 
 export function sma(closes: number[], i: number, period: number): number | null {
   if (i < period - 1) return null;
@@ -32,7 +34,7 @@ export function findStage2Periods(data: WeeklyClose[]): { periods: Stage2Period[
   const closes = data.map((d) => d.close);
   const inStage2 = data.map((_, i) => {
     const s = sma(closes, i, SMA_PERIOD), prev = sma(closes, i - SLOPE_LOOKBACK, SMA_PERIOD);
-    return s != null && prev != null && closes[i] > s && s > prev;
+    return s != null && prev != null && closes[i] > s && (s / prev - 1) * 100 > SLOPE_PCT;
   });
 
   const periods: Stage2Period[] = [];

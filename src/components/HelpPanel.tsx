@@ -65,7 +65,7 @@ const SECTIONS: Section[] = [
         </div>
         <p className="font-black text-slate-900 dark:text-white text-xs mt-2">El análisis incluye:</p>
         <ul className="space-y-1 text-xs">
-          {['Stage actual y tendencia de la SMA30', 'Veredicto: COMPRAR / ESPERAR / CERRAR POSICIÓN', 'Objetivos de precio T1, T2 y T3', 'Stop-loss recomendado', 'Análisis de volumen', 'Contexto del mercado y sector'].map(item => (
+          {['Stage actual y tendencia de la SMA30', 'Veredicto: COMPRAR / ESPERAR / CERRAR POSICIÓN', 'Punto de entrada, en dos mitades', 'Stop-loss recomendado', 'Análisis de volumen', 'Contexto del mercado y sector'].map(item => (
             <li key={item} className="flex items-start gap-2">
               <i className="fas fa-check text-emerald-500 text-[10px] mt-0.5 flex-shrink-0" />
               {item}
@@ -170,7 +170,7 @@ const SECTIONS: Section[] = [
         <ul className="space-y-1 text-xs">
           {[
             'P&L en tiempo real (beneficio/pérdida)',
-            'Stop-loss y objetivo de precio por posición',
+            'Stop-loss por posición y aviso de la media de 50 sesiones',
             'Fecha de entrada y precio de compra',
             'Porcentaje de la cartera por posición',
             'Historial de operaciones cerradas',
@@ -202,7 +202,7 @@ const SECTIONS: Section[] = [
           {[
             'Selecciona los mejores Stage 2 del momento',
             'Propone distribución porcentual entre posiciones',
-            'Calcula stop-loss y objetivos para cada activo',
+            'Calcula el stop-loss de cada activo',
             'Diversifica por sector y geografía',
             'Se actualiza con cada nuevo análisis',
           ].map(item => (
@@ -230,7 +230,6 @@ const SECTIONS: Section[] = [
             'Rentabilidad de cada operación',
             'Rentabilidad total acumulada',
             'Máximo drawdown',
-            'Objetivos de precio T1, T2 y T3',
           ].map(item => (
             <li key={item} className="flex items-start gap-2">
               <i className="fas fa-check text-rose-500 text-[10px] mt-0.5 flex-shrink-0" />

@@ -314,7 +314,7 @@ const StockPage: React.FC<{ slug: string }> = ({ slug }) => {
       <div className="rounded-3xl p-7 sm:p-9 text-center" style={{ background: 'linear-gradient(135deg, rgba(245,158,11,0.1), rgba(251,191,36,0.05))', border: '1px solid rgba(245,158,11,0.2)' }}>
         <div className="text-2xl sm:text-3xl font-black text-white mb-3">Análisis completo de {name}</div>
         <p className="text-slate-400 mb-6 max-w-lg mx-auto">
-          La IA revisa la base, el volumen de ruptura, el mercado y el sector, y te da un plan con entrada, stop y objetivos. 3 análisis gratis al mes, sin tarjeta.
+          La IA revisa la base, el volumen de ruptura, el mercado y el sector, y te da un plan con entrada y stop. 3 análisis gratis al mes, sin tarjeta.
         </p>
         <a href={`/?analizar=${encodeURIComponent(r.symbol)}`} className="inline-flex items-center gap-3 px-8 py-4 bg-amber-500 hover:bg-amber-400 text-slate-900 font-black text-lg rounded-2xl">
           <i className="fas fa-magnifying-glass-chart" /> Analizar {r.symbol} gratis

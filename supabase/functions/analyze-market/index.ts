@@ -104,7 +104,7 @@ Output STRICT JSON in ${langName} with this exact schema:
   "stopLoss": "Usa el suggestedStopLoss del anchor tal cual: stop inicial de Weinstein bajo el soporte (mínimo de la base o de la última corrección). Si el riesgo supera ~15%, dilo y sugiere posición menor o esperar un retroceso.",
   "verdict": "Frase corta de acción",
   "verdictType": "BUY | SELL | WAIT | CLOSE",
-  "suggestedStrategy": "Plan concreto (2-4 frases) que incluya: (a) veredicto de Etapa 1/2/3/4 explícito, (b) filtro de mercado (si el benchmark NO está en Etapa 2, evitar largos), (c) acción recomendada con entrada/stop/objetivo, (d) advertencia si Etapa 2 está extendida (>15% sobre MM30), (e) si hay entrada en dos mitades en el anchor, plantéala así sin cambiar sus niveles, (f) si hay aviso de la media de 50 sesiones, menciónalo como aviso, nunca como venta."
+  "suggestedStrategy": "Plan en 3 o 4 frases seguidas y cortas (máximo 80 palabras), en texto corrido: sin letras, números de punto ni listas. Di en qué etapa está y si mercado y sector acompañan (si el benchmark NO está en Etapa 2, evitar largos); qué tiene que pasar para entrar y dónde va el stop; y solo el aviso más importante de estos: riesgo hasta el stop por encima del 15%, precio extendido (>15% sobre MM30) o aviso de la media de 50 sesiones, que es un aviso y nunca una venta. La entrada en dos mitades ya se muestra aparte con sus niveles: no la repitas. No des objetivos de precio."
 }
 Reglas estrictas (método Stan Weinstein):
 - NUNCA inventes precios: usa siempre el anchor.
@@ -202,6 +202,8 @@ Deno.serve(async (req) => {
       result.tickerSymbol = snap.symbol;
       if (!result.companyName) result.companyName = snap.name;
       result.technicalSnapshot = snap;
+      // Plain sentences: drop "(a)", "(b)" labels if the model adds them anyway
+      if (result.suggestedStrategy) result.suggestedStrategy = result.suggestedStrategy.replace(/(^|\s)\([a-g]\)\s+/g, '$1').trim();
       result.sector = sector;
       result.ma10Warning = timing.warning;
       result.stage2Age = timing.age;

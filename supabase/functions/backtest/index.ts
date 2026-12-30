@@ -1,31 +1,13 @@
 // GET /functions/v1/backtest?ticker=AAPL
 // Fetches 2 years of weekly closes from Twelve Data, applies rolling SMA30,
 // classifies each week as Stage 2 or not, and returns all Stage 2 periods
-// with their entry/exit prices, return %, duration and — for the active entry —
-// Weinstein price targets derived from the preceding base pattern.
+// with their entry/exit prices, return % and duration.
 
 import { handleCors, jsonResponse } from '../_shared/cors.ts';
 import { requireUser } from '../_shared/auth.ts';
 import { requirePaidPlan } from '../_shared/quota.ts';
 import { getWeeklyBars, toTdRef } from '../_shared/marketData.ts';
-import { findStage2Periods, sma, SMA_PERIOD, type Stage2Period } from '../_shared/backtest.ts';
-
-/** Weinstein price targets computed from the Stage 1 base pattern. */
-export interface PriceTargets {
-  baseHigh: number;     // Highest close during the base lookback
-  baseLow: number;      // Lowest close during the base lookback
-  baseHeight: number;   // baseHigh - baseLow
-  baseWidthWeeks: number;
-  stopProxy: number;    // SMA30 at entry — recommended reference stop level
-  target1: number;      // Entry + 1× height  (conservative Weinstein target)
-  target2: number;      // Entry + 1.618× height (Fibonacci extension)
-  target3: number;      // Entry + 2× height  (extended move target)
-  rrT1: number;         // Risk-Reward ratio to T1  (T1-entry)/(entry-stop)
-  progressPct: number;  // How far current price has moved from entry toward T1 (%)
-  reachedT1: boolean;
-  reachedT2: boolean;
-  reachedT3: boolean;
-}
+import { findStage2Periods, type Stage2Period } from '../_shared/backtest.ts';
 
 /** Professional quant metrics computed from completed Stage 2 periods. */
 export interface QuantMetrics {
@@ -61,7 +43,6 @@ export interface BacktestResult {
   winRate: number;          // % of completed periods with positive return
   avgReturn: number;        // average return across all periods
   activeEntry: Stage2Period | null;
-  priceTargets: PriceTargets | null; // Only computed when activeEntry exists
   metrics: QuantMetrics | null;      // null when fewer than 2 completed trades
 }
 
@@ -156,55 +137,6 @@ function computeQuantMetrics(
   };
 }
 
-function computePriceTargets(
-  closePrices: number[],
-  entryIdx: number,
-  entryPrice: number,
-  currentPrice: number,
-  smaPeriod: number,
-): PriceTargets {
-  // Look back up to 52 weeks from entry to capture the Stage 1 base
-  const lookbackStart = Math.max(0, entryIdx - 52);
-  const baseCloses = closePrices.slice(lookbackStart, entryIdx + 1);
-
-  const baseHigh = Math.max(...baseCloses);
-  const baseLow  = Math.min(...baseCloses);
-  const baseHeight = baseHigh - baseLow;
-  const baseWidthWeeks = entryIdx - lookbackStart;
-
-  // Use SMA30 at entry as the reference stop level
-  const smaAtEntry = sma(closePrices, entryIdx, smaPeriod) ?? entryPrice * 0.93;
-  const stopProxy = smaAtEntry;
-
-  const target1 = entryPrice + baseHeight;
-  const target2 = entryPrice + baseHeight * 1.618;
-  const target3 = entryPrice + baseHeight * 2;
-
-  const risk = entryPrice - stopProxy;
-  const rrT1 = risk > 0 ? (target1 - entryPrice) / risk : 0;
-
-  // Progress from entry toward T1 (capped at 100%)
-  const totalMove = target1 - entryPrice;
-  const actualMove = currentPrice - entryPrice;
-  const progressPct = totalMove > 0 ? Math.min(100, Math.max(0, (actualMove / totalMove) * 100)) : 0;
-
-  return {
-    baseHigh:       +baseHigh.toFixed(2),
-    baseLow:        +baseLow.toFixed(2),
-    baseHeight:     +baseHeight.toFixed(2),
-    baseWidthWeeks,
-    stopProxy:      +stopProxy.toFixed(2),
-    target1:        +target1.toFixed(2),
-    target2:        +target2.toFixed(2),
-    target3:        +target3.toFixed(2),
-    rrT1:           +rrT1.toFixed(2),
-    progressPct:    +progressPct.toFixed(1),
-    reachedT1:      currentPrice >= target1,
-    reachedT2:      currentPrice >= target2,
-    reachedT3:      currentPrice >= target3,
-  };
-}
-
 Deno.serve(async (req) => {
   const cors = handleCors(req);
   if (cors) return cors;
@@ -235,7 +167,7 @@ Deno.serve(async (req) => {
 
     const closePrices = data.map(d => d.close);
     const currentPrice = closePrices[closePrices.length - 1];
-    const { periods, activeIdx: entryIdx } = findStage2Periods(data);
+    const { periods } = findStage2Periods(data);
 
     const completed = periods.filter(p => !p.active);
     const winRate   = completed.length > 0
@@ -246,11 +178,6 @@ Deno.serve(async (req) => {
       : 0;
     const activeEntry = periods.find(p => p.active) ?? null;
 
-    // Compute price targets only for the active Stage 2 entry
-    const priceTargets: PriceTargets | null = (activeEntry && entryIdx !== -1)
-      ? computePriceTargets(closePrices, entryIdx, activeEntry.entryPrice, currentPrice, SMA_PERIOD)
-      : null;
-
     const metrics = computeQuantMetrics(periods, data.length);
 
     const payload: BacktestResult = {
@@ -260,7 +187,6 @@ Deno.serve(async (req) => {
       winRate,
       avgReturn,
       activeEntry,
-      priceTargets,
       metrics,
     };
 

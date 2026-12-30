@@ -256,8 +256,8 @@ const LandingPage: React.FC<Props> = ({ onGetStarted }) => {
                 </div>
                 <div className="space-y-2">
                   {[
-                    { label: 'Objetivo T1', value: '$234.50', color: 'text-emerald-400', bg: 'bg-emerald-500/10' },
-                    { label: 'Objetivo T2', value: '$258.20', color: 'text-amber-400', bg: 'bg-amber-500/10' },
+                    { label: 'Entrada', value: '$208.90', color: 'text-emerald-400', bg: 'bg-emerald-500/10' },
+                    { label: 'Ruptura fallida', value: '$202.69', color: 'text-amber-400', bg: 'bg-amber-500/10' },
                     { label: 'Stop Loss', value: '$195.80', color: 'text-rose-400', bg: 'bg-rose-500/10' },
                   ].map(({ label, value, color, bg }) => (
                     <div key={label} className={`${bg} rounded-xl p-3 border border-white/5`}>

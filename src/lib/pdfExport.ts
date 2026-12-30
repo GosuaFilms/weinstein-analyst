@@ -1,8 +1,8 @@
 // Turns a tall html2canvas capture into a multi-page A4 PDF.
 // A single addImage() of the whole canvas overflows the first page and
 // everything below it is cut off, so the capture is sliced into page-sized
-// chunks. Cuts are moved up to the nearest blank row (pure background) so
-// they fall between blocks instead of through a line of text.
+// chunks. Cuts are moved up so that they never go through a line of text or a
+// small box, in either of the report's two columns.
 
 import type { jsPDF as JsPDF } from 'jspdf';
 
@@ -13,29 +13,56 @@ function hexToRgb(hex: string): [number, number, number] {
   return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
 }
 
-/** Highest row ≤ idealY (and > minY) whose pixels all match the background. */
-function findBlankRow(ctx: CanvasRenderingContext2D, width: number, idealY: number, minY: number, bg: [number, number, number]): number {
-  const top = Math.max(minY, 0);
-  const height = idealY - top;
-  if (height <= 0) return idealY;
-  const data = ctx.getImageData(0, top, width, height).data;
-  const step = 4 * 2; // sample every other pixel: plenty for text detection
-  for (let row = height - 1; row >= 0; row--) {
-    const offset = row * width * 4;
-    let blank = true;
-    for (let i = 0; i < width * 4; i += step) {
-      const p = offset + i;
-      if (Math.abs(data[p] - bg[0]) > 12 || Math.abs(data[p + 1] - bg[1]) > 12 || Math.abs(data[p + 2] - bg[2]) > 12) {
-        blank = false;
-        break;
-      }
-    }
-    if (blank) return top + row;
+/** Vertical extent of something a page break must not cut, in canvas pixels.
+ *  soft = a bigger box: kept whole when there is room, cut between lines when not. */
+export interface Block { top: number; bottom: number; soft?: boolean }
+
+/** Every line of text and every small box of the report, measured before the capture. */
+export function keepTogether(root: HTMLElement, scale: number): Block[] {
+  const y0 = root.getBoundingClientRect().top;
+  const out: Block[] = [];
+  const add = (r: DOMRect, soft = false) => { if (r.height > 0 && r.width > 0) out.push({ top: (r.top - y0) * scale, bottom: (r.bottom - y0) * scale, soft }); };
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const range = document.createRange();
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    if (!n.textContent?.trim() || n.parentElement?.closest('[data-html2canvas-ignore]')) continue;
+    range.selectNodeContents(n);
+    for (const r of Array.from(range.getClientRects())) add(r);
   }
-  return idealY; // no gap found: hard cut
+  // Labels, pills and tiles: cutting their border looks as bad as cutting the text
+  root.querySelectorAll<HTMLElement>('div, dl').forEach((el) => {
+    if (el.closest('[data-html2canvas-ignore]')) return;
+    const r = el.getBoundingClientRect();
+    if (r.height <= 340) add(r, r.height > 130);
+  });
+  return out;
 }
 
-export function canvasToPagedPdf(canvas: HTMLCanvasElement, JsPDFCtor: typeof JsPDF, background: string): JsPDF {
+/** Lowest row between minY and idealY that crosses no block; idealY if there is none. */
+export function findCut(blocks: Block[], idealY: number, minY: number): number {
+  return cut(blocks, idealY, minY) ?? cut(blocks.filter((b) => !b.soft), idealY, minY) ?? idealY;
+}
+
+function cut(blocks: Block[], idealY: number, minY: number): number | null {
+  let y = idealY;
+  while (y > minY) {
+    const crossed = blocks.filter((b) => b.top < y && b.bottom > y);
+    if (!crossed.length) return Math.floor(y);
+    y = Math.min(...crossed.map((b) => b.top));
+  }
+  return null;
+}
+
+/** html2canvas measures the text baseline with an <img>, and Tailwind makes images
+ *  display:block: every text came out some pixels low, cut inside its label. */
+export async function withTextBaselineFix<T>(capture: () => Promise<T>): Promise<T> {
+  const style = document.createElement('style');
+  style.textContent = 'body > div > img { display: inline !important; }';
+  document.head.appendChild(style);
+  try { return await capture(); } finally { style.remove(); }
+}
+
+export function canvasToPagedPdf(canvas: HTMLCanvasElement, JsPDFCtor: typeof JsPDF, background: string, blocks: Block[] = []): JsPDF {
   const pdf = new JsPDFCtor({ orientation: 'p', unit: 'mm', format: 'a4', compress: true });
   const pageW = pdf.internal.pageSize.getWidth();
   const pageH = pdf.internal.pageSize.getHeight();
@@ -45,14 +72,13 @@ export function canvasToPagedPdf(canvas: HTMLCanvasElement, JsPDFCtor: typeof Js
   const pxPerMm = canvas.width / contentW;
   const pagePx = Math.floor(contentH * pxPerMm);
   const bg = hexToRgb(background);
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
 
   let y = 0;
   let first = true;
   while (y < canvas.height) {
     let end = Math.min(y + pagePx, canvas.height);
     // Don't search further back than a quarter page, or pages get too short
-    if (end < canvas.height && ctx) end = findBlankRow(ctx, canvas.width, end, y + Math.floor(pagePx * 0.75), bg);
+    if (end < canvas.height) end = findCut(blocks, end, y + Math.floor(pagePx * 0.75));
     const sliceH = end - y;
 
     const slice = document.createElement('canvas');

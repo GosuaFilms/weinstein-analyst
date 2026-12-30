@@ -228,8 +228,8 @@ const SECTIONS: Section[] = [
           {[
             'Todas las entradas y salidas Stage 2 históricas',
             'Rentabilidad de cada operación',
-            'Rentabilidad total acumulada',
-            'Máximo drawdown',
+            'Rentabilidad total y al año, con las fechas del periodo analizado',
+            'Caída máxima, medida cada semana y con la operación abierta incluida',
           ].map(item => (
             <li key={item} className="flex items-start gap-2">
               <i className="fas fa-check text-rose-500 text-[10px] mt-0.5 flex-shrink-0" />

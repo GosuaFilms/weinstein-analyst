@@ -11,25 +11,23 @@ export interface Stage2Period {
   active: boolean;
 }
 
-export interface QuantMetrics {
+/** The first group includes the trade still open; the second, closed trades only. */
+export interface BacktestStats {
   totalReturn: number;
-  cagr: number;
+  cagr: number | null;
+  maxDrawdown: number;
+  exposure: number;
+  from: string;
+  to: string;
+  weeks: number;
+
+  completedTrades: number;
   avgWin: number;
   avgLoss: number;
   bestTrade: number;
   worstTrade: number;
-  completedTrades: number;
-  payoffRatio: number;
   profitFactor: number;
-  expectancy: number;
-  maxDrawdown: number;
-  volatility: number;
-  sharpeRatio: number;
-  sortinoRatio: number;
-  calmarRatio: number;
   avgWeeksPerTrade: number;
-  exposure: number;
-  totalWeeks: number;
 }
 
 export interface BacktestResult {
@@ -39,7 +37,8 @@ export interface BacktestResult {
   winRate: number;
   avgReturn: number;
   activeEntry: Stage2Period | null;
-  metrics: QuantMetrics | null;
+  alreadyInside?: boolean;
+  stats?: BacktestStats | null;
 }
 
 export function useBacktest(ticker: string | undefined) {

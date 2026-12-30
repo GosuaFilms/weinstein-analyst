@@ -40,6 +40,7 @@ const AnalysisDisplay: React.FC<Props> = ({ data, isSaved, onSave, ticker, langu
   const shareCardRef = useRef<HTMLDivElement>(null);
   const { data: backtest, loading: backtestLoading } = useBacktest(ticker);
   const { isPro } = usePlan();
+  const btMonth = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateString(language === Language.ES ? 'es-ES' : 'en-GB', { month: 'short', year: 'numeric' });
   const closedTrades = backtest?.periods.filter((p) => !p.active).length ?? 0;
 
   const getVerdictStyles = (type: string | undefined) => {
@@ -817,7 +818,9 @@ const AnalysisDisplay: React.FC<Props> = ({ data, isSaved, onSave, ticker, langu
             <span className="text-[10px] font-black uppercase tracking-widest text-slate-400">
               {language === Language.ES ? 'Backtest Stage 2' : 'Stage 2 Backtest'} · {ticker.toUpperCase()}
             </span>
-            <span className="text-[9px] text-slate-400 ml-1">— {language === Language.ES ? 'últimos 2 años' : 'last 2 years'}</span>
+            {backtest?.stats && (
+              <span className="text-[9px] text-slate-400 ml-1">— {language === Language.ES ? 'de' : 'from'} {btMonth(backtest.stats.from)} {language === Language.ES ? 'a' : 'to'} {btMonth(backtest.stats.to)}</span>
+            )}
             {!isPro && (
               <span className="ml-auto flex items-center gap-1 text-[9px] font-black text-violet-500 uppercase tracking-widest bg-violet-50 dark:bg-violet-500/10 px-2 py-0.5 rounded-full">
                 <i className="fas fa-crown text-yellow-400"></i> Pro
@@ -881,113 +884,74 @@ const AnalysisDisplay: React.FC<Props> = ({ data, isSaved, onSave, ticker, langu
                   )}
                 </div>
                 <div className="bg-slate-50 dark:bg-slate-800/60 rounded-xl p-3 text-center">
-                  <p className="text-[10px] text-slate-400 uppercase tracking-wider">{closedTrades > 0 ? (language === Language.ES ? 'Retorno medio' : 'Avg return') : (language === Language.ES ? 'Retorno por ahora' : 'Return so far')}</p>
-                  <p className={`text-lg font-black ${backtest.avgReturn >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
-                    {backtest.avgReturn >= 0 ? '+' : ''}{backtest.avgReturn}%
-                  </p>
-                  {closedTrades > 0 && backtest.activeEntry && (
-                    <p className="text-[9px] text-slate-400 leading-tight">{language === Language.ES ? 'incluye la abierta' : 'includes the open one'}</p>
+                  <p className="text-[10px] text-slate-400 uppercase tracking-wider">{language === Language.ES ? 'Media cerradas' : 'Avg closed'}</p>
+                  {closedTrades > 0 ? (
+                    <>
+                      <p className={`text-lg font-black ${backtest.avgReturn >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                        {backtest.avgReturn >= 0 ? '+' : ''}{backtest.avgReturn}%
+                      </p>
+                      <p className="text-[9px] text-slate-400 leading-tight">{closedTrades} {language === Language.ES ? (closedTrades === 1 ? 'operación' : 'operaciones') : (closedTrades === 1 ? 'trade' : 'trades')}</p>
+                    </>
+                  ) : (
+                    <>
+                      <p className="text-lg font-black text-slate-400">—</p>
+                      <p className="text-[9px] text-slate-400 leading-tight">{language === Language.ES ? 'sin operaciones cerradas' : 'no closed trades'}</p>
+                    </>
                   )}
                 </div>
               </div>
 
               <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
                 {language === Language.ES
-                  ? 'Entrada y salida al cierre semanal. La salida es el cierre de la semana en que el valor deja la Etapa 2, no el mejor momento anterior. Sin comisiones. Lo normal en este método es acertar menos de la mitad de las veces y que unas pocas ganancias grandes compensen el resto.'
-                  : 'Entry and exit at the weekly close. The exit is the close of the week the stock leaves Stage 2, not the better one before it. No commissions. With this method it is normal to win less than half the time, with a few large gains making up for the rest.'}
+                  ? 'Entrada y salida al cierre semanal. La salida es el cierre de la semana en que el valor deja la Etapa 2, no el mejor momento anterior. La semana en curso no cuenta hasta que cierra. Sin comisiones. Lo normal en este método es acertar menos de la mitad de las veces y que unas pocas ganancias grandes compensen el resto.'
+                  : 'Entry and exit at the weekly close. The exit is the close of the week the stock leaves Stage 2, not the better one before it. The running week does not count until it closes. No commissions. With this method it is normal to win less than half the time, with a few large gains making up for the rest.'}
               </p>
 
-              {/* ── Quant Metrics Panel ── */}
-              {backtest.metrics && (() => {
-                const m = backtest.metrics!;
-                const fmtPct = (v: number, decimals = 1) => `${v >= 0 ? '+' : ''}${v.toFixed(decimals)}%`;
-                const fmtRatio = (v: number) => v >= 999 ? '∞' : v.toFixed(2);
-                const pos = (v: number) => v > 0 ? 'text-emerald-600 dark:text-emerald-400' : v < 0 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-500';
+              {backtest.alreadyInside && (
+                <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+                  {language === Language.ES
+                    ? 'Al empezar el periodo ya estaba en Etapa 2. Esa subida no se cuenta, porque no se sabe cuándo empezó.'
+                    : 'It was already in Stage 2 when the period began. That advance is not counted: there is no way to tell when it started.'}
+                </p>
+              )}
 
-                const cells: { label: string; value: string; cls: string; hint?: string }[] = [
-                  {
-                    label: 'CAGR',
-                    value: fmtPct(m.cagr),
-                    cls: pos(m.cagr),
-                    hint: language === Language.ES ? '2 años' : '2 yr',
-                  },
-                  {
-                    label: 'Max DD',
-                    value: `${m.maxDrawdown.toFixed(1)}%`,
-                    cls: m.maxDrawdown < 0 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-500',
-                    hint: language === Language.ES ? 'drawdown máx' : 'max drawdown',
-                  },
-                  {
-                    label: 'Sharpe',
-                    value: fmtRatio(m.sharpeRatio),
-                    cls: m.sharpeRatio >= 1 ? 'text-emerald-600 dark:text-emerald-400' : m.sharpeRatio >= 0.5 ? 'text-amber-600 dark:text-amber-400' : 'text-rose-600 dark:text-rose-400',
-                    hint: 'RF=0%',
-                  },
-                  {
-                    label: 'Sortino',
-                    value: fmtRatio(m.sortinoRatio),
-                    cls: m.sortinoRatio >= 1.5 ? 'text-emerald-600 dark:text-emerald-400' : m.sortinoRatio >= 0.75 ? 'text-amber-600 dark:text-amber-400' : 'text-rose-600 dark:text-rose-400',
-                    hint: 'MAR=0%',
-                  },
-                  {
-                    label: 'Calmar',
-                    value: fmtRatio(m.calmarRatio),
-                    cls: m.calmarRatio >= 0.5 ? 'text-emerald-600 dark:text-emerald-400' : m.calmarRatio >= 0.2 ? 'text-amber-600 dark:text-amber-400' : 'text-rose-600 dark:text-rose-400',
-                    hint: 'CAGR/DD',
-                  },
-                  {
-                    label: language === Language.ES ? 'Prof. Factor' : 'Profit Factor',
-                    value: fmtRatio(m.profitFactor),
-                    cls: m.profitFactor >= 1.5 ? 'text-emerald-600 dark:text-emerald-400' : m.profitFactor >= 1 ? 'text-amber-600 dark:text-amber-400' : 'text-rose-600 dark:text-rose-400',
-                    hint: 'bruto G/P',
-                  },
-                  {
-                    label: language === Language.ES ? 'Esperanza' : 'Expectancy',
-                    value: fmtPct(m.expectancy),
-                    cls: pos(m.expectancy),
-                    hint: language === Language.ES ? 'por trade' : 'per trade',
-                  },
-                  {
-                    label: language === Language.ES ? 'Exposición' : 'Exposure',
-                    value: `${m.exposure}%`,
-                    cls: 'text-violet-600 dark:text-violet-400',
-                    hint: `${m.completedTrades} trades`,
-                  },
+              {/* ── Whole period: weekly value of the money, open trade included ── */}
+              {backtest.stats && (() => {
+                const es = language === Language.ES;
+                const m = backtest.stats!;
+                const fmtPct = (v: number) => `${v > 0 ? '+' : ''}${v.toFixed(1)}%`;
+                const pos = (v: number) => v > 0 ? 'text-emerald-600 dark:text-emerald-400' : v < 0 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-500';
+                const cells: { label: string; value: string; cls: string; hint: string }[] = [
+                  { label: es ? 'Rentabilidad' : 'Return', value: fmtPct(m.totalReturn), cls: pos(m.totalReturn), hint: es ? 'todo el periodo' : 'whole period' },
+                  { label: es ? 'Al año' : 'Per year', value: m.cagr != null ? fmtPct(m.cagr) : '—', cls: m.cagr != null ? pos(m.cagr) : 'text-slate-400', hint: m.cagr != null ? `${m.weeks} ${es ? 'semanas' : 'weeks'}` : (es ? 'menos de un año' : 'under a year') },
+                  { label: es ? 'Caída máxima' : 'Max drawdown', value: fmtPct(m.maxDrawdown), cls: pos(m.maxDrawdown), hint: es ? 'cierres semanales' : 'weekly closes' },
+                  { label: es ? 'Invertido' : 'Invested', value: `${m.exposure}%`, cls: 'text-violet-600 dark:text-violet-400', hint: es ? 'del tiempo' : 'of the time' },
                 ];
 
                 return (
                   <div className="bg-slate-50 dark:bg-slate-800/40 rounded-2xl p-3 border border-slate-200 dark:border-slate-700/60">
-                    <div className="flex items-center gap-2 mb-2">
-                      <i className="fas fa-square-root-variable text-violet-500 text-[10px]"></i>
-                      <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest">
-                        {language === Language.ES ? 'Métricas cuantitativas' : 'Quant metrics'}
-                      </p>
-                      <span className="ml-auto text-[9px] text-slate-400">
-                        {language === Language.ES ? 'Retorno total' : 'Total return'}:
-                        <span className={`font-black ml-1 ${pos(m.totalReturn)}`}>{fmtPct(m.totalReturn)}</span>
-                        <span className="text-slate-300 dark:text-slate-600 mx-1">·</span>
-                        {language === Language.ES ? 'Vol.' : 'Vol.'} <span className="font-bold">{m.volatility.toFixed(1)}%</span>
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-4 gap-1.5">
+                    <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-2">
+                      {es ? 'Todo el periodo' : 'Whole period'}{backtest.activeEntry ? (es ? ' · incluye la operación abierta' : ' · includes the open trade') : ''}
+                    </p>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                       {cells.map(cell => (
                         <div key={cell.label} className="bg-white dark:bg-slate-900 rounded-xl p-2 text-center border border-slate-100 dark:border-slate-700/40">
                           <p className="text-[9px] text-slate-400 uppercase tracking-wider leading-none mb-1">{cell.label}</p>
                           <p className={`text-sm font-black leading-none ${cell.cls}`}>{cell.value}</p>
-                          {cell.hint && <p className="text-[8px] text-slate-400 mt-0.5 leading-none">{cell.hint}</p>}
+                          <p className="text-[9px] text-slate-400 mt-1 leading-none">{cell.hint}</p>
                         </div>
                       ))}
                     </div>
-                    <div className="flex gap-3 mt-2 flex-wrap">
-                      <span className="text-[8px] text-slate-400"><span className="font-bold text-slate-500">{language === Language.ES ? 'Mejor' : 'Best'}:</span> {fmtPct(m.bestTrade)}</span>
-                      <span className="text-[8px] text-slate-400"><span className="font-bold text-slate-500">{language === Language.ES ? 'Peor' : 'Worst'}:</span> {fmtPct(m.worstTrade)}</span>
-                      <span className="text-[8px] text-slate-400"><span className="font-bold text-slate-500">Payoff:</span> {fmtRatio(m.payoffRatio)}:1</span>
-                      <span className="text-[8px] text-slate-400"><span className="font-bold text-slate-500">{language === Language.ES ? 'Media G/P' : 'Avg W/L'}:</span> {fmtPct(m.avgWin)} / {fmtPct(m.avgLoss)}</span>
-                      <span className="text-[8px] text-slate-400"><span className="font-bold text-slate-500">{language === Language.ES ? 'Durac. media' : 'Avg dur.'}:</span> {m.avgWeeksPerTrade} {language === Language.ES ? 'sem.' : 'wks'}</span>
-                      <span className="ml-auto text-[8px] text-slate-300 dark:text-slate-600 italic">
-                        {m.completedTrades} {language === Language.ES ? 'trades · RF=0%' : 'trades · RF=0%'}
-                      </span>
-                    </div>
+                    {m.completedTrades > 1 && (
+                      <div className="flex gap-x-3 gap-y-1 mt-2 flex-wrap text-[10px] text-slate-500 dark:text-slate-400">
+                        <span className="font-bold">{es ? 'Cerradas' : 'Closed'}:</span>
+                        <span>{es ? 'mejor' : 'best'} {fmtPct(m.bestTrade)}</span>
+                        <span>{es ? 'peor' : 'worst'} {fmtPct(m.worstTrade)}</span>
+                        {m.avgWin > 0 && <span>{es ? 'ganancia media' : 'avg gain'} {fmtPct(m.avgWin)}</span>}
+                        {m.avgLoss < 0 && <span>{es ? 'pérdida media' : 'avg loss'} {fmtPct(m.avgLoss)}</span>}
+                        <span>{es ? 'duración media' : 'avg length'} {m.avgWeeksPerTrade} {es ? 'sem.' : 'wks'}</span>
+                      </div>
+                    )}
                   </div>
                 );
               })()}
@@ -1041,7 +1005,9 @@ const AnalysisDisplay: React.FC<Props> = ({ data, isSaved, onSave, ticker, langu
             </div>
           ) : backtest && backtest.periods.length === 0 ? (
             <p className="text-xs text-slate-400 italic">
-              {language === Language.ES ? 'Sin entradas en Stage 2 en los últimos 2 años.' : 'No Stage 2 entries in the last 2 years.'}
+              {backtest.alreadyInside
+                ? (language === Language.ES ? 'Ya estaba en Etapa 2 al empezar el periodo y no ha vuelto a entrar desde entonces: no hay ninguna entrada que medir.' : 'It was already in Stage 2 when the period began and has not entered again since: there is no entry to measure.')
+                : (language === Language.ES ? 'Sin entradas en Etapa 2 en el periodo analizado.' : 'No Stage 2 entries in the period analysed.')}
             </p>
           ) : null}
         </div>

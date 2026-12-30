@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Language } from '../types';
-import { usePortfolio, PortfolioPosition, PriceData, CloseData } from '../hooks/usePortfolio';
+import { usePortfolio, PortfolioPosition, PriceData, CloseData, TrendWarning } from '../hooks/usePortfolio';
+import { warningText, warningTitle } from '../../supabase/functions/_shared/stageTiming';
 import { SOURCES, SOURCE_LABEL, EXIT_REASONS, EXIT_LABEL, positionSize } from '../lib/journal';
 import JournalView from './JournalView';
 
@@ -313,6 +314,7 @@ const AddPositionForm: React.FC<AddFormProps> = ({ onAdd, onCancel, es }) => {
 interface CardProps {
   pos: PortfolioPosition;
   priceData: PriceData | undefined;
+  trend: TrendWarning | undefined;
   es: boolean;
   onAnalyze: () => void;
   onRemove: () => void;
@@ -320,7 +322,7 @@ interface CardProps {
   onClose: (c: CloseData) => Promise<void>;
 }
 
-const PositionCard: React.FC<CardProps> = ({ pos, priceData, es, onAnalyze, onRemove, onUpdateStop, onClose }) => {
+const PositionCard: React.FC<CardProps> = ({ pos, priceData, trend, es, onAnalyze, onRemove, onUpdateStop, onClose }) => {
   const [editingStop, setEditingStop] = useState(false);
   const [stopInput, setStopInput] = useState(pos.stopLoss?.toString() ?? '');
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -459,6 +461,19 @@ const PositionCard: React.FC<CardProps> = ({ pos, priceData, es, onAnalyze, onRe
         )}
       </div>
 
+      {/* 50-day average warning (information, not a sell signal) */}
+      {trend && (
+        <div className="flex items-start gap-2 mb-4 p-3 rounded-xl border border-amber-300 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-500/10">
+          <i className="fas fa-triangle-exclamation text-amber-500 text-xs mt-0.5"></i>
+          <div>
+            <p className="text-xs font-black text-amber-800 dark:text-amber-300">
+              {warningTitle(trend.warning, es)}{trend.stage !== 'STAGE_2' && ` · ${es ? 'Etapa' : 'Stage'} ${trend.stage.slice(-1)}`}
+            </p>
+            <p className="text-[11px] text-amber-900/80 dark:text-amber-200/80 mt-0.5 leading-snug">{warningText(trend.warning, es)}</p>
+          </div>
+        </div>
+      )}
+
       {/* Notes */}
       {pos.notes && (
         <p className="text-[10px] text-slate-500 italic mb-3 bg-white/40 dark:bg-slate-900/20 rounded px-2 py-1 truncate" title={pos.notes}>
@@ -539,7 +554,7 @@ const PositionCard: React.FC<CardProps> = ({ pos, priceData, es, onAnalyze, onRe
 // ─── Main Panel ───────────────────────────────────────────────────────────────
 
 const PortfolioPanel: React.FC<Props> = ({ language, onAnalyze, onClose }) => {
-  const { positions: allPositions, prices, loading, refreshing, refreshPrices, add, update, remove, close, reopen } = usePortfolio();
+  const { positions: allPositions, prices, warnings, loading, refreshing, refreshPrices, add, update, remove, close, reopen } = usePortfolio();
   const [showAddForm, setShowAddForm] = useState(false);
   const [tab, setTab] = useState<'open' | 'journal'>('open');
   // Open positions drive the cards and prices; closed ones are the journal.
@@ -690,6 +705,7 @@ const PortfolioPanel: React.FC<Props> = ({ language, onAnalyze, onClose }) => {
                   key={pos.id}
                   pos={pos}
                   priceData={prices[pos.symbol]}
+                  trend={warnings[pos.symbol]}
                   es={es}
                   onAnalyze={() => { onAnalyze(pos.symbol); onClose(); }}
                   onRemove={() => remove(pos.id)}

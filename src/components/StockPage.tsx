@@ -6,6 +6,7 @@ import {
   STAGE_NAME, STAGE_SUBTITLE, STAGE_BADGE, STAGE_ORDER, INDEX_LABEL,
   fmtDate, money, signed, setPageMeta,
 } from '../lib/publicPage';
+import { ageText, ma10Warning, phaseLabel, stage2Age, warningText, warningTitle, weekOpenOn } from '../../supabase/functions/_shared/stageTiming';
 
 // Public page /valor/<slug>: the Weinstein stage of one index constituent from
 // the latest daily scan (table stock_pages, written by stage2-daily). Built for
@@ -175,6 +176,9 @@ const StockPage: React.FC<{ slug: string }> = ({ slug }) => {
   const r = row;
   const name = r.name ?? r.symbol;
   const streak = maStreak(r.chart);
+  const age = stage2Age(r.chart, r.stage);
+  // For a trend at risk; Stages 1 and 4 already have their own message
+  const warning = r.chart && (r.stage === 'STAGE_2' || r.stage === 'STAGE_3') ? ma10Warning(r.chart, weekOpenOn(r.scan_date, r.chart.t[r.chart.t.length - 1])) : null;
   const benchStage = r.benchmark_stage ? STAGE_NAME[r.benchmark_stage] : null;
 
   return (
@@ -190,6 +194,7 @@ const StockPage: React.FC<{ slug: string }> = ({ slug }) => {
           <span className={`text-xs font-black uppercase tracking-widest px-3 py-1.5 rounded-full border ${STAGE_BADGE[r.stage]}`}>
             {STAGE_NAME[r.stage]} · {STAGE_SUBTITLE[r.stage]}
           </span>
+          {age && <span className="text-xs font-black uppercase px-3 py-1.5 rounded-full border border-white/10 text-slate-300">{phaseLabel(age.phase, true)}</span>}
           {r.extended && <span className="text-xs font-black uppercase px-3 py-1.5 rounded-full border bg-amber-500/15 text-amber-400 border-amber-500/30">Extendida</span>}
           <span className="text-xs text-slate-500">{r.index_ids.map((i) => INDEX_LABEL[i] ?? i).join(' · ')}</span>
         </div>
@@ -205,9 +210,20 @@ const StockPage: React.FC<{ slug: string }> = ({ slug }) => {
         </p>
       </header>
 
+      {warning && (
+        <section className="flex items-start gap-3 rounded-2xl border border-amber-500/30 bg-amber-500/10 p-5 mb-6">
+          <i className="fas fa-triangle-exclamation text-amber-400 mt-1" />
+          <div>
+            <h2 className="text-amber-300 font-black">{warningTitle(warning, true)}</h2>
+            <p className="text-slate-300 text-sm mt-1 leading-relaxed">{warningText(warning, true)}</p>
+          </div>
+        </section>
+      )}
+
       <section className="rounded-2xl border border-white/5 bg-white/[0.02] p-5 sm:p-6 mb-6">
         <h2 className="text-white font-black text-lg mb-2">¿Qué haría Weinstein?</h2>
         <p className="text-slate-300 leading-relaxed">{stageAdvice(r)}</p>
+        {age && <p className="text-slate-400 text-sm mt-3">{ageText(age, true)}</p>}
         {r.stage_since && (
           <p className="text-slate-500 text-sm mt-3">
             En {STAGE_NAME[r.stage]} desde el {fmtDate(r.stage_since)}{r.prev_stage ? ` (antes, ${STAGE_NAME[r.prev_stage]})` : ''}.

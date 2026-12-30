@@ -1,3 +1,5 @@
+import type { Ma10Warning, Stage2Age, EntryPlan } from '../supabase/functions/_shared/stageTiming';
+
 
 export enum Language {
   ES = 'es',
@@ -87,6 +89,10 @@ export interface AnalysisResult {
   marketOpen?: boolean | null;
   // Weinstein's sector filter: the stock's sector ETF and its latest ranking
   sector?: { etf: string; region: 'US' | 'EU'; name_es: string; name_en: string; stage: string; rank: number; of: number; rs: number | null; scan_date: string } | null;
+  // Weinstein's current practice, as information (supabase/functions/_shared/stageTiming.ts)
+  ma10Warning?: Ma10Warning | null;
+  stage2Age?: Stage2Age | null;
+  entryPlan?: EntryPlan | null;
   stage: string;
   sma30Analysis: string;
   relativeStrength: string;

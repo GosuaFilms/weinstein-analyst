@@ -10,6 +10,7 @@ import { reserveAiUsage, releaseAiUsage } from '../_shared/quota.ts';
 import { getTechnicalSnapshot, formatPriceTime, type TechnicalSnapshot } from '../_shared/marketData.ts';
 import { classifyStage } from '../_shared/weinstein.ts';
 import { generate, extractJson, type ContentBlock } from '../_shared/anthropic.ts';
+import { ma10Warning, stage2Age, entryPlan, phaseLabel, type Ma10Warning, type Stage2Age, type EntryPlan } from '../_shared/stageTiming.ts';
 
 interface Settings {
   smaPeriod: number;
@@ -36,9 +37,15 @@ interface AnalysisResult {
   suggestedStrategy: string;
   technicalSnapshot?: TechnicalSnapshot;
   sector?: SectorContext | null;
+  // Weinstein's current practice, as information (see _shared/stageTiming.ts)
+  ma10Warning?: Ma10Warning | null;
+  stage2Age?: Stage2Age | null;
+  entryPlan?: EntryPlan | null;
 }
 
-function buildSystemInstruction(lang: 'es' | 'en', snap: TechnicalSnapshot | null, stageHint: string, sector: SectorContext | null): string {
+interface Timing { warning: Ma10Warning | null; age: Stage2Age | null; plan: EntryPlan | null }
+
+function buildSystemInstruction(lang: 'es' | 'en', snap: TechnicalSnapshot | null, stageHint: string, sector: SectorContext | null, timing: Timing): string {
   const langName = lang === 'es' ? 'Spanish' : 'English';
   const anchor = snap
     ? `
@@ -70,6 +77,9 @@ REAL-TIME TECHNICAL ANCHOR (source: Twelve Data — DO NOT invent prices):
 - Base resistance (highest weekly high of the 26w before the last 4w): ${snap.baseResistance?.toFixed(2) ?? 'N/A'}
 - Rule-based entry: ${snap.entryLevel != null ? `${snap.entryLevel.toFixed(2)} (${snap.entryBasis === 'pullback' ? 'pullback to the broken resistance' : 'breakout 1% above resistance'})` : 'N/A'}
 - Rule-based stage verdict: ${stageHint}
+- Age of the current Stage 2: ${timing.age ? `${timing.age.atLeast ? 'more than ' : ''}${timing.age.weeks} weeks → ${phaseLabel(timing.age.phase, false)}` : 'N/A'} (information only: age is not a reason to buy or sell)
+- 50-day average warning (completed weekly closes vs the 10-week average): ${timing.warning ? `${timing.warning.kind === 'rejected' ? 'lost, and a rally back to it failed' : 'lost'}, ${timing.warning.weeks} weeks below, at the last weekly close ${timing.warning.distPct.toFixed(1)}%` : 'none'} — a warning to watch, NOT a sell signal and NOT a reason to change the stop
+- Entry in two halves: ${timing.plan ? `1st half: ${timing.plan.first} 2nd half: ${timing.plan.second} Cancel: ${timing.plan.cancel}${timing.plan.note ? ` Note: ${timing.plan.note}` : ''}` : 'N/A'}
 
 You MUST use exactly these numbers — do not substitute them with search results.
 `
@@ -94,7 +104,7 @@ Output STRICT JSON in ${langName} with this exact schema:
   "stopLoss": "Usa el suggestedStopLoss del anchor tal cual: stop inicial de Weinstein bajo el soporte (mínimo de la base o de la última corrección). Si el riesgo supera ~15%, dilo y sugiere posición menor o esperar un retroceso.",
   "verdict": "Frase corta de acción",
   "verdictType": "BUY | SELL | WAIT | CLOSE",
-  "suggestedStrategy": "Plan concreto (2-4 frases) que incluya: (a) veredicto de Etapa 1/2/3/4 explícito, (b) filtro de mercado (si el benchmark NO está en Etapa 2, evitar largos), (c) acción recomendada con entrada/stop/objetivo, (d) advertencia si Etapa 2 está extendida (>15% sobre MM30)."
+  "suggestedStrategy": "Plan concreto (2-4 frases) que incluya: (a) veredicto de Etapa 1/2/3/4 explícito, (b) filtro de mercado (si el benchmark NO está en Etapa 2, evitar largos), (c) acción recomendada con entrada/stop/objetivo, (d) advertencia si Etapa 2 está extendida (>15% sobre MM30), (e) si hay entrada en dos mitades en el anchor, plantéala así sin cambiar sus niveles, (f) si hay aviso de la media de 50 sesiones, menciónalo como aviso, nunca como venta."
 }
 Reglas estrictas (método Stan Weinstein):
 - NUNCA inventes precios: usa siempre el anchor.
@@ -132,11 +142,19 @@ Deno.serve(async (req) => {
     let cls: ReturnType<typeof classifyStage> | null = null;
     let stageHint = 'N/A';
     let sector: SectorContext | null = null;
+    const timing: Timing = { warning: null, age: null, plan: null };
     if (ticker) {
       try {
         snap = await getTechnicalSnapshot(ticker.toUpperCase().trim(), settings.smaPeriod ?? 30, { maxAgeMin: 10, withQuote: true });
         cls = classifyStage(snap);
         stageHint = `${cls.stage} (${cls.confidence}) — ${cls.reasoning}`;
+        timing.age = stage2Age(snap.weeklyChart, cls.stage);
+        // Stage 1 and 4 have their own message; the 50-day warning is for a trend at risk
+        timing.warning = cls.stage === 'STAGE_2' || cls.stage === 'STAGE_3' ? ma10Warning(snap.weeklyChart, snap.weekInProgress) : null;
+        timing.plan = entryPlan({
+          price: snap.currentPrice, resistance: snap.baseResistance, stage: cls.stage, extended: snap.extendedStage2,
+          benchmarkStage: snap.benchmarkStage, benchmarkName: snap.benchmarkName,
+        }, settings.language !== 'en');
         sector = await getSectorContext(snap.symbol, createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!))
           .catch(() => null);
       } catch (e) {
@@ -170,7 +188,7 @@ Deno.serve(async (req) => {
     });
 
     const raw = await generate({
-      system: buildSystemInstruction(settings.language, snap, stageHint, sector),
+      system: buildSystemInstruction(settings.language, snap, stageHint, sector, timing),
       messages: [{ role: 'user', content }],
     });
 
@@ -185,6 +203,14 @@ Deno.serve(async (req) => {
       if (!result.companyName) result.companyName = snap.name;
       result.technicalSnapshot = snap;
       result.sector = sector;
+      result.ma10Warning = timing.warning;
+      result.stage2Age = timing.age;
+      result.entryPlan = timing.plan;
+      // The label must not contradict the age computed by rule (the model used to pick "2A" freely)
+      if (cls?.stage === 'STAGE_2') {
+        const es = settings.language === 'es';
+        result.stage = timing.age ? `${es ? 'Etapa' : 'Stage'} ${phaseLabel(timing.age.phase, es)}` : (es ? 'Etapa 2 · avance' : 'Stage 2 · advancing');
+      }
 
       // Rule-based levels win over the model's: the prompt asks for them, this guarantees them
       if (snap.suggestedStopLoss != null) result.stopLoss = snap.suggestedStopLoss.toFixed(2);

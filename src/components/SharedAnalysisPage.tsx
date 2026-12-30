@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { supabase } from '../lib/supabase';
+import { warningText, warningTitle, type EntryPlan, type Ma10Warning } from '../../supabase/functions/_shared/stageTiming';
 import PublicShell from './PublicShell';
 import { fmtDate, setPageMeta } from '../lib/publicPage';
 import { readSignupSource } from '../lib/attribution';
@@ -14,6 +15,7 @@ interface Payload {
   support?: string; resistance?: string; entryPrice?: string; stopLoss?: string;
   verdict?: string; verdictType?: 'BUY' | 'SELL' | 'WAIT' | 'CLOSE'; suggestedStrategy?: string;
   sector?: { name_es: string; stage: string; rank: number; of: number } | null;
+  ma10Warning?: Ma10Warning | null; entryPlan?: EntryPlan | null;
 }
 interface Shared { id: string; ticker: string | null; company_name: string | null; payload: Payload; created_at: string }
 
@@ -133,6 +135,8 @@ const SharedAnalysisPage: React.FC<{ id: string }> = ({ id }) => {
 
       <div className="space-y-4 mb-8">
         <Block title="Plan" text={p.suggestedStrategy} />
+        {p.entryPlan && <Block title="Entrada en dos mitades" text={`${p.entryPlan.note ? `${p.entryPlan.note} ` : ''}1.ª mitad: ${p.entryPlan.first} 2.ª mitad: ${p.entryPlan.second} ${p.entryPlan.cancel}`} />}
+        {p.ma10Warning && <Block title={`Aviso: ${warningTitle(p.ma10Warning, true)}`} text={warningText(p.ma10Warning, true)} />}
         <Block title="Media de 30 semanas" text={p.sma30Analysis} />
         <Block title="Fuerza relativa" text={p.relativeStrength} />
         <Block title="Volumen" text={p.volumeAnalysis} />

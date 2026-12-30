@@ -181,6 +181,9 @@ const SECTIONS: Section[] = [
             </li>
           ))}
         </ul>
+        <p className="text-xs bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/20 p-3 rounded-xl text-amber-700 dark:text-amber-300">
+          <strong>Aviso amarillo:</strong> el valor cierra la semana por debajo de su media de 10 semanas (≈50 sesiones), o ha rebotado hasta ella y ha vuelto a caer. Es para vigilar, no una señal de venta: manda tu stop. Solo aparece en valores de los índices que escaneamos cada día.
+        </p>
         <p className="text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 p-3 rounded-xl">
           ⚠️ El Portfolio es para <strong className="text-slate-900 dark:text-white">seguimiento personal</strong>, no ejecuta órdenes reales en tu broker.
         </p>

@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../contexts/AuthContext';
+import { ma10Warning, weekOpenOn, type Ma10Warning, type WeeklyLine } from '../../supabase/functions/_shared/stageTiming';
 
 export interface PortfolioPosition {
   id: string;
@@ -21,6 +22,9 @@ export interface PortfolioPosition {
   fees: number;            // total commissions so far (buy, plus sell once closed)
   broker: string | null;
 }
+
+// From the public stock page of the latest daily scan (index constituents only)
+export interface TrendWarning { warning: Ma10Warning; stage: string }
 
 export interface CloseData { exitPrice: number; exitDate: string; exitReason: string; fees: number }
 
@@ -58,6 +62,7 @@ export function usePortfolio() {
   const { user } = useAuth();
   const [positions, setPositions] = useState<PortfolioPosition[]>([]);
   const [prices, setPrices] = useState<Record<string, PriceData>>({});
+  const [warnings, setWarnings] = useState<Record<string, TrendWarning>>({});
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -76,6 +81,24 @@ export function usePortfolio() {
   }, [user]);
 
   useEffect(() => { load(); }, [load]);
+
+  // 50-day average warning of the open positions: no price credits, it reads the scan
+  const openSymbols = [...new Set(positions.filter(p => !p.exitDate).map(p => p.symbol))].sort().join(',');
+  useEffect(() => {
+    if (!openSymbols) { setWarnings({}); return; }
+    let alive = true;
+    supabase.from('stock_pages').select('symbol, stage, scan_date, chart').in('symbol', openSymbols.split(',')).then(({ data }) => {
+      if (!alive || !data) return;
+      const out: Record<string, TrendWarning> = {};
+      for (const r of data as { symbol: string; stage: string; scan_date: string; chart: WeeklyLine | null }[]) {
+        if (!r.chart?.t.length) continue;
+        const w = ma10Warning(r.chart, weekOpenOn(r.scan_date, r.chart.t[r.chart.t.length - 1]));
+        if (w) out[r.symbol] = { warning: w, stage: r.stage };
+      }
+      setWarnings(out);
+    });
+    return () => { alive = false; };
+  }, [openSymbols]);
 
   const refreshPrices = useCallback(async (pos?: PortfolioPosition[]) => {
     const list = pos ?? positions;
@@ -166,5 +189,5 @@ export function usePortfolio() {
     setPositions(prev => prev.filter(p => p.id !== id));
   }, []);
 
-  return { positions, prices, loading, refreshing, load, refreshPrices, add, update, remove, close, reopen };
+  return { positions, prices, warnings, loading, refreshing, load, refreshPrices, add, update, remove, close, reopen };
 }

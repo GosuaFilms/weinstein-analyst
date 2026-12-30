@@ -7,6 +7,7 @@ import { useBacktest } from '../hooks/useBacktest';
 import { usePlan } from '../hooks/usePlan';
 import { canvasToPagedPdf } from '../lib/pdfExport';
 import { createShareLink, unshare } from '../lib/shareAnalysis';
+import { ageText, warningText, warningTitle } from '../../supabase/functions/_shared/stageTiming';
 
 interface Props {
   data: AnalysisResult;
@@ -323,6 +324,18 @@ const AnalysisDisplay: React.FC<Props> = ({ data, isSaved, onSave, ticker, langu
                   );
                 })()}
               </div>
+              {data.stage2Age && (
+                <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">{ageText(data.stage2Age, language === Language.ES)}</p>
+              )}
+              {data.ma10Warning && (
+                <div className="flex items-start gap-3 max-w-xl rounded-2xl border border-amber-300 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-500/10 px-4 py-3">
+                  <i className="fas fa-triangle-exclamation text-amber-500 mt-0.5"></i>
+                  <div>
+                    <p className="text-sm font-black text-amber-800 dark:text-amber-300">{warningTitle(data.ma10Warning, language === Language.ES)}</p>
+                    <p className="text-xs text-amber-900/80 dark:text-amber-200/80 mt-0.5 leading-relaxed">{warningText(data.ma10Warning, language === Language.ES)}</p>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Right Section: Verdict & Actions */}
@@ -609,6 +622,29 @@ const AnalysisDisplay: React.FC<Props> = ({ data, isSaved, onSave, ticker, langu
                   <span className="text-base sm:text-lg font-bold text-center leading-relaxed">{data.stopLoss || 'N/A'}</span>
                 </div>
               </div>
+
+              {data.entryPlan && (() => {
+                const es = language === Language.ES, p = data.entryPlan!;
+                const rows = [
+                  { k: es ? '1.ª mitad' : '1st half', v: p.first, c: 'text-emerald-400' },
+                  { k: es ? '2.ª mitad' : '2nd half', v: p.second, c: 'text-emerald-400' },
+                  { k: es ? 'Si falla' : 'If it fails', v: p.cancel, c: 'text-rose-400' },
+                ];
+                return (
+                  <div className="mt-4 rounded-2xl bg-white/5 border border-white/5 p-4 sm:p-6">
+                    <h4 className="text-[8px] font-black uppercase tracking-widest text-emerald-400 mb-3">{es ? 'Entrada en dos mitades' : 'Entry in two halves'}</h4>
+                    {p.note && <p className="text-amber-300 text-sm font-semibold mb-3">{p.note}</p>}
+                    <dl className="space-y-2.5">
+                      {rows.map((r) => (
+                        <div key={r.k} className="flex flex-col sm:flex-row gap-0.5 sm:gap-3 text-sm leading-snug">
+                          <dt className={`sm:w-20 shrink-0 font-black ${r.c}`}>{r.k}</dt>
+                          <dd className="text-slate-200">{r.v}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </div>
+                );
+              })()}
             </div>
           </section>
         </div>

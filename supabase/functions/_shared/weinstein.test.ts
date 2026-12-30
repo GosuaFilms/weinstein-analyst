@@ -1,7 +1,7 @@
 // deno test supabase/functions/_shared/weinstein.test.ts
 import { assertEquals } from 'jsr:@std/assert@1';
 import { classifyStage } from './weinstein.ts';
-import { computeMansfieldRS, isWeekInProgress, type TechnicalSnapshot } from './marketData.ts';
+import { benchmarkStageOf, computeMansfieldRS, isWeekInProgress, type TechnicalSnapshot } from './marketData.ts';
 
 const snap = (o: Partial<TechnicalSnapshot>): TechnicalSnapshot => ({
   symbol: 'TEST', name: 'Test', currency: 'USD', currentPrice: 100, priceTimestamp: '', marketOpen: null,
@@ -71,4 +71,18 @@ Deno.test('initial stop goes under the support, not under a tighter MM30', () =>
 Deno.test('MM30 is only the fallback when there is no support below the price', () => {
   const stop = suggestStopLoss(100, 95, 100)!; // price sits at its 10-week low
   assertEquals(stop.level.toFixed(2), (95 * 0.97).toFixed(2));
+});
+
+Deno.test('an index is staged with the same rule as a stock: a flat MM30 after an advance is a top', () => {
+  const bars = (closes: number[]) => ({ closes, highs: closes, lows: closes });
+  const ramp = (from: number, to: number, n: number) => Array.from({ length: n }, (_, i) => from + (to - from) * i / (n - 1));
+  const flat = (v: number, n: number) => Array.from({ length: n }, () => v);
+  // S&P 500 on 2026-12-30: it rose, went sideways and slipped under its MM30. It used to say Stage 1.
+  const top = benchmarkStageOf('S&P 500', bars([...ramp(60, 100, 50), ...flat(100, 40), 98]))!;
+  assertEquals([top.stage, top.reason.includes('techo')], ['STAGE_3', true]);
+  const bottom = benchmarkStageOf('S&P 500', bars([...ramp(140, 100, 50), ...flat(100, 40), 98]))!;
+  assertEquals([bottom.stage, bottom.reason.includes('base')], ['STAGE_1', true]);
+  assertEquals(benchmarkStageOf('X', bars(ramp(60, 140, 90)))!.stage, 'STAGE_2');
+  assertEquals(benchmarkStageOf('X', bars(ramp(140, 60, 90)))!.stage, 'STAGE_4');
+  assertEquals(benchmarkStageOf('X', bars(flat(100, 20))), null);
 });

@@ -646,6 +646,52 @@ function computeMultiMaAlignment(
   return 'neutral';
 }
 
+export type PriorTrend = 'advance' | 'decline' | 'sideways';
+
+/** What came before: MM30 change from ~30 weeks ago to ~8 weeks ago (before any
+ *  recent flattening). Sideways → the position in the 52-week range decides. */
+export function priorTrendOf(smaSeries: number[], price: number, high52: number | null, low52: number | null): { trend: PriorTrend | null; pct: number | null } {
+  if (smaSeries.length < 31) return { trend: null, pct: null };
+  const from = smaSeries[smaSeries.length - 31], to = smaSeries[smaSeries.length - 9];
+  if (!(from > 0)) return { trend: null, pct: null };
+  const pct = (to / from - 1) * 100;
+  let trend: PriorTrend = pct > 5 ? 'advance' : pct < -5 ? 'decline' : 'sideways';
+  if (trend === 'sideways' && high52 != null && low52 != null && high52 > low52) {
+    const pos = (price - low52) / (high52 - low52);
+    if (pos >= 2 / 3) trend = 'advance';
+    else if (pos <= 1 / 3) trend = 'decline';
+  }
+  return { trend, pct };
+}
+
+/** The one stage rule, for stocks and for their index. Stages 1 and 3 look alike (flat MM30,
+ *  price around it): a base follows a decline, a top follows an advance. */
+export function stageFrom(above: boolean, smaTrend: Trend, prior: PriorTrend | null): 'STAGE_1' | 'STAGE_2' | 'STAGE_3' | 'STAGE_4' {
+  if (above && smaTrend === 'rising') return 'STAGE_2';
+  if (!above && smaTrend === 'falling') return 'STAGE_4';
+  // Top: after an advance, or the price has already lost a still-rising MM30
+  const p = prior ?? 'sideways';
+  return p === 'advance' || (p === 'sideways' && !above && smaTrend === 'rising') ? 'STAGE_3' : 'STAGE_1';
+}
+
+/** Stage of an index from its weekly bars, with the sentence that explains it. */
+export function benchmarkStageOf(name: string, bars: Pick<WeeklyBars, 'closes' | 'highs' | 'lows'>): { stage: ReturnType<typeof stageFrom>; reason: string } | null {
+  const sma = computeSMASeries(bars.closes, 30);
+  const trend = classifyTrend(computeSlope(sma, 5), 0.5);
+  if (!sma.length || !trend) return null;
+  const close = bars.closes[bars.closes.length - 1], above = close > sma[sma.length - 1];
+  const prior = priorTrendOf(sma, close, Math.max(...bars.highs.slice(-52)), Math.min(...bars.lows.slice(-52)));
+  const stage = stageFrom(above, trend, prior.trend);
+  const line = `${above ? 'sobre' : 'bajo'} una MM30 ${trend === 'rising' ? 'ascendente' : trend === 'falling' ? 'descendente' : 'plana'}`;
+  const why = {
+    STAGE_1: `en Etapa 1 (base: ${line}, tras una caída o un lateral) — esperar ruptura del mercado antes de comprar.`,
+    STAGE_2: 'en Etapa 2 (sobre MM30 ascendente) — contexto favorable para compras.',
+    STAGE_3: `en Etapa 3 (techo: ${line}, tras una subida) — precaución: no abrir largos; puede girar a Etapa 4.`,
+    STAGE_4: 'en Etapa 4 (bajo MM30 descendente) — Weinstein: NO abrir largos.',
+  }[stage];
+  return { stage, reason: `${name} ${why}` };
+}
+
 async function attachWeinsteinExtras(
   base: TechnicalSnapshot,
   stock: WeeklySeries,
@@ -659,23 +705,7 @@ async function attachWeinsteinExtras(
   const sma30Slope = computeSlope(smaSeries, 5);
   const sma30Trend = classifyTrend(sma30Slope, 0.5);
 
-  // What came before: MM30 change from ~30 weeks ago to ~8 weeks ago (before any
-  // recent flattening). Sideways → the position in the 52-week range decides.
-  let priorTrendPct: number | null = null;
-  let priorTrend: TechnicalSnapshot['priorTrend'] = null;
-  if (smaSeries.length >= 31) {
-    const from = smaSeries[smaSeries.length - 31], to = smaSeries[smaSeries.length - 9];
-    if (from > 0) {
-      priorTrendPct = (to / from - 1) * 100;
-      priorTrend = priorTrendPct > 5 ? 'advance' : priorTrendPct < -5 ? 'decline' : 'sideways';
-      const hi = base.weekly52High, lo = base.weekly52Low;
-      if (priorTrend === 'sideways' && hi != null && lo != null && hi > lo) {
-        const pos = (base.currentPrice - lo) / (hi - lo);
-        if (pos >= 2 / 3) priorTrend = 'advance';
-        else if (pos <= 1 / 3) priorTrend = 'decline';
-      }
-    }
-  }
+  const { trend: priorTrend, pct: priorTrendPct } = priorTrendOf(smaSeries, base.currentPrice, base.weekly52High, base.weekly52Low);
 
   // Swing-low based Weinstein stop.
   const recentSwingLow = findRecentSwingLow(stockLows, 10);
@@ -713,10 +743,9 @@ async function attachWeinsteinExtras(
 
   // Mansfield RS + benchmark stage.
   const bench = benchmarkOverride ?? pickBenchmark(base.symbol, base.currency);
-  let benchSeries: WeeklySeries | null = null;
+  let benchSeries: WeeklyBars | null = null;
   try {
-    const b = await getWeeklyBars(bench.ref, 6 * 60);
-    benchSeries = { timestamps: b.timestamps, closes: b.closes };
+    benchSeries = await getWeeklyBars(bench.ref, 6 * 60);
   } catch (e) {
     console.warn(`[marketData] benchmark ${bench.symbol}: ${(e as Error).message}`);
   }
@@ -728,26 +757,9 @@ async function attachWeinsteinExtras(
 
   if (benchSeries) {
     mansfield = computeMansfieldRS(stock, benchSeries, 52);
-    const bSMA = computeSMASeries(benchSeries.closes, 30);
-    const bClose = benchSeries.closes[benchSeries.closes.length - 1];
-    const bSMAlast = bSMA[bSMA.length - 1] ?? null;
-    const bTrend = classifyTrend(computeSlope(bSMA, 5), 0.5);
-    if (bSMAlast != null && bTrend) {
-      const above = bClose > bSMAlast;
-      if (above && bTrend === 'rising') {
-        benchmarkStage = 'STAGE_2';
-        benchmarkStageReason = `${bench.name} en Etapa 2 (sobre MM30 ascendente) — contexto favorable para compras.`;
-      } else if (!above && bTrend === 'falling') {
-        benchmarkStage = 'STAGE_4';
-        benchmarkStageReason = `${bench.name} en Etapa 4 (bajo MM30 descendente) — Weinstein: NO abrir largos.`;
-      } else if (above) {
-        benchmarkStage = 'STAGE_3';
-        benchmarkStageReason = `${bench.name} en Etapa 3 (sobre MM30 pero aplanándose) — precaución, distribución.`;
-      } else {
-        benchmarkStage = 'STAGE_1';
-        benchmarkStageReason = `${bench.name} en Etapa 1 (base bajo MM30) — esperar ruptura del mercado antes de comprar.`;
-      }
-    }
+    const b = benchmarkStageOf(bench.name, benchSeries);
+    benchmarkStage = b?.stage ?? null;
+    benchmarkStageReason = b?.reason ?? null;
   }
 
   return {

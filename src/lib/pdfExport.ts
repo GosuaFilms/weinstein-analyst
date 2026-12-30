@@ -14,33 +14,47 @@ function hexToRgb(hex: string): [number, number, number] {
 }
 
 /** Vertical extent of something a page break must not cut, in canvas pixels.
- *  soft = a bigger box: kept whole when there is room, cut between lines when not. */
-export interface Block { top: number; bottom: number; soft?: boolean }
+ *  soft = a bigger box: kept whole when there is room, cut between lines when not.
+ *  text = a long paragraph: kept whole when that costs no extra page. */
+export interface Block { top: number; bottom: number; soft?: boolean; text?: boolean }
 
 /** Every line of text and every small box of the report, measured before the capture. */
 export function keepTogether(root: HTMLElement, scale: number): Block[] {
+  // The capture leaves these out and closes the gap. On a phone the buttons take their own
+  // row: measured with them, every cut fell some pixels off, through a line of text.
+  const left = Array.from(root.querySelectorAll<HTMLElement>('[data-html2canvas-ignore]'), (el) => ({ el, display: el.style.display }));
+  left.forEach(({ el }) => { el.style.display = 'none'; });
+  try { return measure(root, scale); } finally { left.forEach(({ el, display }) => { el.style.display = display; }); }
+}
+
+function measure(root: HTMLElement, scale: number): Block[] {
   const y0 = root.getBoundingClientRect().top;
   const out: Block[] = [];
-  const add = (r: DOMRect, soft = false) => { if (r.height > 0 && r.width > 0) out.push({ top: (r.top - y0) * scale, bottom: (r.bottom - y0) * scale, soft }); };
+  const add = (r: DOMRect, soft = false, text = false) => { if (r.height > 0 && r.width > 0) out.push({ top: (r.top - y0) * scale, bottom: (r.bottom - y0) * scale, soft, text }); };
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   const range = document.createRange();
   for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-    if (!n.textContent?.trim() || n.parentElement?.closest('[data-html2canvas-ignore]')) continue;
+    if (!n.textContent?.trim()) continue;
     range.selectNodeContents(n);
     for (const r of Array.from(range.getClientRects())) add(r);
   }
   // Labels, pills and tiles: cutting their border looks as bad as cutting the text
   root.querySelectorAll<HTMLElement>('div, dl').forEach((el) => {
-    if (el.closest('[data-html2canvas-ignore]')) return;
     const r = el.getBoundingClientRect();
     if (r.height <= 340) add(r, r.height > 130);
   });
+  root.querySelectorAll('p').forEach((el) => add(el.getBoundingClientRect(), true, true));
   return out;
 }
 
-/** Lowest row between minY and idealY that crosses no block; idealY if there is none. */
-export function findCut(blocks: Block[], idealY: number, minY: number): number {
-  return cut(blocks, idealY, minY) ?? cut(blocks.filter((b) => !b.soft), idealY, minY) ?? idealY;
+/** Lowest row between minY and idealY that crosses no block; idealY if there is none.
+ *  `earlyY`: how far back it may go to keep a long paragraph whole. */
+export function findCut(blocks: Block[], idealY: number, minY: number, earlyY = minY): number {
+  return cut(blocks, idealY, minY)
+    ?? (earlyY < minY ? cut(blocks, minY, earlyY) : null)
+    ?? cut(blocks.filter((b) => !b.text), idealY, minY)
+    ?? cut(blocks.filter((b) => !b.soft), idealY, minY)
+    ?? idealY;
 }
 
 function cut(blocks: Block[], idealY: number, minY: number): number | null {
@@ -92,8 +106,9 @@ export function canvasToPagedPdf(canvas: HTMLCanvasElement, JsPDFCtor: typeof Js
   let first = true;
   while (y < canvas.height) {
     let end = Math.min(y + pagePx, canvas.height);
-    // Don't search further back than a quarter page, or pages get too short
-    if (end < canvas.height) end = findCut(blocks, end, y + Math.floor(pagePx * 0.75));
+    // Don't search further back than a quarter page, or pages get too short; up to 60 % when
+    // what is left still fits on the next page
+    if (end < canvas.height) end = findCut(blocks, end, y + Math.floor(pagePx * 0.75), Math.max(y + Math.floor(pagePx * 0.4), canvas.height - pagePx));
     const sliceH = end - y;
 
     const slice = document.createElement('canvas');

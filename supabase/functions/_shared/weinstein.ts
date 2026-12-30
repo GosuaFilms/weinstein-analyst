@@ -2,7 +2,7 @@
 // always have deterministic technical anchors even if the LLM wobbles.
 // Based on Stan Weinstein's "Secrets for Profiting in Bull & Bear Markets".
 
-import type { TechnicalSnapshot } from './marketData.ts';
+import { stageFrom, type TechnicalSnapshot } from './marketData.ts';
 
 export type StageLabel = 'STAGE_1' | 'STAGE_2' | 'STAGE_3' | 'STAGE_4';
 
@@ -107,8 +107,7 @@ export function classifyStage(snap: TechnicalSnapshot): StageClassification {
   const slopeWord = sma30Trend === 'rising' ? 'todavía ascendente' : sma30Trend === 'falling' ? 'descendente' : 'plana';
   const dryUpNote = volumeDryUp === true ? ' · ⚡ Volumen en contracción (posible ruptura próxima)' : '';
 
-  // Top context: after an advance, or price already lost a still-rising MM30
-  const isTop = prior === 'advance' || (prior === 'sideways' && !above && sma30Trend === 'rising');
+  const isTop = stageFrom(above, sma30Trend, snap.priorTrend) === 'STAGE_3';
 
   if (isTop) {
     return {

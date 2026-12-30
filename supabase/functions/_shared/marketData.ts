@@ -140,6 +140,8 @@ const NAME_ALIASES: Record<string, string> = {
 // Listings the provider labels with another company's name (checked 2026-12-30: it calls
 // London's BA "The Boeing Company", but the prices are BAE Systems')
 const NAME_FIXES: Record<string, string> = { 'BA@XLON': 'BAE Systems plc' };
+// Same with the currency: Compass trades in dollars since 2026-04-01, not in pence
+const CURRENCY_FIXES: Record<string, string> = { 'CPG@XLON': 'USD' };
 
 // Markets searched by company name, in tie-break order (the app's users are Spanish)
 const NAME_MARKETS = ['XMAD', 'US', 'XETR', 'XPAR', 'XAMS', 'XBRU', 'XLON'];
@@ -269,7 +271,7 @@ async function getName(ref: TdRef): Promise<string | null> {
 export async function getWeeklyBars(ref: TdRef, maxAgeMin = 30): Promise<WeeklyBars> {
   const key = `w:${refKey(ref)}`;
   const cached = await cacheGet<WeeklyBars>(key, maxAgeMin);
-  if (cached) return { ...cached, name: NAME_FIXES[refKey(ref)] ?? cached.name };
+  if (cached) return { ...cached, name: NAME_FIXES[refKey(ref)] ?? cached.name, currency: CURRENCY_FIXES[refKey(ref)] ?? cached.currency };
 
   const body = await tdGet('time_series', { ...tdParams(ref), interval: '1week', outputsize: String(WEEKS) });
   if (body?.status !== 'ok' || !body.values?.length) {
@@ -277,7 +279,7 @@ export async function getWeeklyBars(ref: TdRef, maxAgeMin = 30): Promise<WeeklyB
   }
   const bars: WeeklyBars = {
     timestamps: [], closes: [], highs: [], lows: [], volumes: [],
-    currency: body.meta?.currency ?? 'USD',
+    currency: CURRENCY_FIXES[refKey(ref)] ?? body.meta?.currency ?? 'USD',
     exchange: body.meta?.exchange ?? '',
     name: null,
     fetchedAt: new Date().toISOString(),
@@ -319,8 +321,7 @@ export async function getDailyCloses(ref: TdRef, outputsize = 90): Promise<Recor
 async function getQuote(ref: TdRef): Promise<TDQuote | null> {
   const q = await tdGet('quote', tdParams(ref)).catch(() => null) as TDQuote | null;
   if (!q || q.status === 'error' || !q.close) return null;
-  const fixed = NAME_FIXES[refKey(ref)];
-  return fixed ? { ...q, name: fixed } : q;
+  return { ...q, name: NAME_FIXES[refKey(ref)] ?? q.name, currency: CURRENCY_FIXES[refKey(ref)] ?? q.currency };
 }
 
 function num(v: string | number | undefined | null): number {

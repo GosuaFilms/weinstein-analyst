@@ -103,6 +103,10 @@ async function tryFetchMarketData(userMessage: string, language: 'es' | 'en'): P
     if (!snap?.currentPrice || isNaN(snap.currentPrice)) return null;
 
     const cls = classifyStage(snap);
+    // Risk counted from where one would buy: the breakout level while the stock is under it
+    const stop = snap.suggestedStopLoss, waiting = snap.entryBasis === 'breakout' && snap.entryLevel != null;
+    const buyAt = waiting ? snap.entryLevel! : snap.currentPrice;
+    const risk = stop != null && stop < buyAt ? `${((1 - stop / buyAt) * 100).toFixed(1)}% desde ${waiting ? `la entrada en ${buyAt.toFixed(2)}` : 'el precio actual'}` : 'N/A';
     const currency = snap.currency === 'USD' ? '$' : snap.currency + ' ';
     const price = `${currency}${snap.currentPrice.toFixed(2)}`;
     const ts = new Date(snap.priceTimestamp).toLocaleString(
@@ -117,7 +121,9 @@ async function tryFetchMarketData(userMessage: string, language: 'es' | 'en'): P
 • Distancia MM30: ${snap.distanceFromSMA30Pct?.toFixed(2) ?? 'N/A'}%${snap.extendedStage2 ? '  ⚠ EXTENDIDA >15%' : ''}
 • Mansfield RS vs ${snap.benchmarkName ?? 'benchmark'}: ${snap.mansfieldRS?.toFixed(2) ?? 'N/A'}  |  MA13: ${snap.mansfieldRSMA13?.toFixed(2) ?? 'N/A'}  |  Tendencia: ${snap.mansfieldRSTrend ?? 'N/A'}
 • Filtro mercado: ${snap.benchmarkName} en ${snap.benchmarkStage ?? 'N/A'} — ${snap.benchmarkStageReason ?? 'N/A'}
-• Stop Weinstein: ${snap.suggestedStopLoss?.toFixed(2) ?? 'N/A'} ${snap.currency}  (${snap.stopLossBasis ?? 'N/A'}, riesgo ${snap.stopLossRiskPct?.toFixed(2) ?? 'N/A'}%)
+• Stop Weinstein: ${snap.suggestedStopLoss?.toFixed(2) ?? 'N/A'} ${snap.currency}  (${snap.stopLossBasis ?? 'N/A'})
+• Entrada según las reglas: ${snap.entryLevel != null ? `${snap.entryLevel.toFixed(2)} (${waiting ? 'ruptura: 1% sobre la resistencia' : 'retroceso a la resistencia rota'})` : 'N/A'}
+• Riesgo hasta el stop: ${risk}
 • Volumen ratio: ${snap.volumeRatio?.toFixed(2) ?? 'N/A'}x vs MM30
 • Máx/Mín 52 semanas: ${snap.weekly52High?.toFixed(2) ?? 'N/A'} / ${snap.weekly52Low?.toFixed(2) ?? 'N/A'}`;
   } catch {
@@ -216,6 +222,10 @@ Deno.serve(async (req) => {
 
     if (liveData) {
       system += `\n\n${liveData}\n\nYou have REAL-TIME data above — do NOT say you lack information. Apply Weinstein's full framework: stage verdict, MM30 slope, Mansfield RS vs benchmark, volume confirmation, stop-loss, and market filter. If benchmark is in Stage 3/4, warn against opening longs. If Stage 2 is extended >15% above MM30, warn about partial exit.`;
+    }
+
+    if (liveData || context) {
+      system += `\n\nWhen you mention the risk down to the stop, say what price it is measured from. While the stock is still below its entry level, measure it from that entry level, never from today's price (ignore stopLossRiskPct in the context: it is measured from today's price). Do not call a risk acceptable or affordable.`;
     }
 
     if (context) {

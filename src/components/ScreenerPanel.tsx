@@ -143,7 +143,7 @@ const ScreenerPanel: React.FC<Props> = ({ language, onAnalyze, onClose, isPro = 
       'SMA30', 'Dist.SMA30%', 'Tendencia SMA30',
       'RS Mansfield', 'Tendencia RS',
       'Ratio Volumen', 'Stage2 Extendido',
-      'Stop Sugerido', 'Riesgo Stop%',
+      'Stop Sugerido', 'Distancia del precio al stop %',
       'Razonamiento',
     ];
 
@@ -628,7 +628,7 @@ const ScreenerPanel: React.FC<Props> = ({ language, onAnalyze, onClose, isPro = 
                             <span className="font-bold text-rose-600 dark:text-rose-400">
                               {item.suggestedStopLoss.toFixed(2)}
                               {item.stopLossRiskPct !== null && (
-                                <span className="ml-1 text-[10px] opacity-70">({item.stopLossRiskPct.toFixed(1)}%)</span>
+                                <span className="ml-1 text-[10px] opacity-70">(a {item.stopLossRiskPct.toFixed(1).replace('.', ',')} % del precio)</span>
                               )}
                             </span>
                           </div>

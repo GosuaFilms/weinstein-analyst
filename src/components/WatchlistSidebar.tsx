@@ -333,7 +333,7 @@ const WatchlistSidebar: React.FC<Props> = ({
                           {scan.suggestedStopLoss.toLocaleString('es-ES', { maximumFractionDigits: 2 })}
                         </span>
                         {scan.stopLossRiskPct != null && (
-                          <span className="text-rose-500 ml-1">−{scan.stopLossRiskPct.toFixed(1)}%</span>
+                          <span className="text-rose-500 ml-1">a {scan.stopLossRiskPct.toFixed(1).replace('.', ',')} % del precio</span>
                         )}
                       </div>
                     )}

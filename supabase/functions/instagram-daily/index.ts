@@ -51,7 +51,7 @@ async function buildSpec(db: Db) {
 
   // Stock data for names, index and the chart
   const { data: pages } = await db.from('stock_pages')
-    .select('symbol, slug, name, index_ids, stage, price, currency, distance_pct, rs, extended, stop_loss, stop_risk_pct, sma30_trend, chart');
+    .select('symbol, slug, name, index_ids, stage, price, currency, distance_pct, rs, extended, stop_loss, base_resistance, sma30_trend, chart');
   const page = new Map((pages ?? []).map((p: { symbol: string }) => [p.symbol, p]));
   const label = (sym: string) => INDEX_LABEL[(page.get(sym) as { index_ids?: string[] } | undefined)?.index_ids?.[0] ?? ''] ?? '';
 
@@ -100,9 +100,13 @@ async function buildSpec(db: Db) {
     : entriesKind === 'new'
       ? 'Acaba de entrar en Etapa 2: precio sobre una MM30 que sube y fuerza relativa positiva.'
       : 'En Etapa 2 con la mayor fuerza relativa de la lista, sin estar extendido sobre su media.';
+  // Risk from where one would buy: while it is under its resistance, the breakout level (1 % above)
+  const waiting = fp?.base_resistance != null && fp.price != null && Number(fp.price) <= Number(fp.base_resistance);
+  const buyAt = fp ? (waiting ? Number(fp.base_resistance) * 1.01 : Number(fp.price)) : 0;
+  const stopRisk = fp?.stop_loss != null && buyAt > 0 && Number(fp.stop_loss) < buyAt ? (1 - Number(fp.stop_loss) / buyAt) * 100 : null;
   const featured = fp ? {
     symbol: fp.symbol, name: fp.name, stage: fp.stage, price: fp.price, currency: fp.currency,
-    dist: fp.distance_pct, rs: fp.rs, stop: fp.stop_loss, stop_risk: fp.stop_risk_pct, reason,
+    dist: fp.distance_pct, rs: fp.rs, stop: fp.stop_loss, stop_risk: stopRisk, entry: waiting ? buyAt : null, reason,
     chart: fp.chart ? { c: fp.chart.c.slice(-52), ma: fp.chart.ma.slice(-52) } : null,
   } : null;
 

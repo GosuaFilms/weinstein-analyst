@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import { SIGNAL_TYPE, type SignalType } from '../lib/signalType';
 import { loadSectorRanking, type SectorRow } from './SectorPanel';
+import { entryRisk, loadResistances } from '../lib/entryRisk';
 
 // Public page /etapa-2: the latest daily Stage 2 scan (table stage2_snapshots,
 // written by the stage2-daily function), readable without an account.
@@ -63,6 +64,7 @@ const StageTwoTodayPage: React.FC = () => {
   const [onlyNew, setOnlyNew] = useState(false);
   const [sort, setSort] = useState<Sort>('rs');
   const [sectors, setSectors] = useState<Map<string, SectorRow>>(new Map());
+  const [resistances, setResistances] = useState<Map<string, number>>(new Map());
   const [strongSectors, setStrongSectors] = useState(false);
   const [onlyBreakouts, setOnlyBreakouts] = useState(false);
 
@@ -88,6 +90,7 @@ const StageTwoTodayPage: React.FC = () => {
         prevSet = new Set((prevRows ?? []).map((r) => `${r.index_id}:${r.symbol}`));
       }
       setRows((today as Row[]) ?? []);
+      loadResistances().then(setResistances);
       loadSectorRanking().then((sr) => setSectors(new Map(sr.map((x) => [x.etf, x]))));
       setPrevKeys(prevSet);
       setScanDate(date);
@@ -250,11 +253,15 @@ const StageTwoTodayPage: React.FC = () => {
                     { k: 'Sobre MM30', v: num(r.distance_pct, 1, '%') },
                     { k: 'Fuerza rel.', v: num(r.mansfield_rs, 1) },
                     { k: 'Volumen', v: r.volume_ratio == null ? '—' : `${r.volume_ratio.toFixed(1)}×` },
-                    { k: 'Stop', v: r.stop_loss == null ? '—' : `${money(r.stop_loss, r.currency)}${r.stop_risk_pct != null ? ` (−${r.stop_risk_pct.toFixed(0)}%)` : ''}` },
-                  ].map((c) => (
-                    <div key={c.k} className={`text-xs sm:min-w-[70px] ${c.k === 'Stop' ? 'col-span-2' : ''}`}>
+                    { k: 'Stop', v: money(r.stop_loss, r.currency), sub: (() => {
+                      const risk = resistances.size ? entryRisk(r.current_price, resistances.get(r.symbol), r.stop_loss) : null;
+                      return risk && `riesgo ${risk.pct.toFixed(0)} % ${risk.at === 'entry' ? `entrando en ${money(risk.level, r.currency)}` : 'desde el precio'}`;
+                    })() },
+                  ].map((c: { k: string; v: string; sub?: string | null }) => (
+                    <div key={c.k} className={`text-xs sm:min-w-[70px] ${c.k === 'Stop' ? 'col-span-2 sm:w-[180px]' : ''}`}>
                       <div className="text-slate-500 font-bold uppercase tracking-wider text-[10px]">{c.k}</div>
                       <div className="text-white font-bold">{c.v}</div>
+                      {c.sub && <div className="text-slate-400 text-[11px] leading-tight">{c.sub}</div>}
                     </div>
                   ))}
                   </div>

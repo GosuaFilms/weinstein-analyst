@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import PublicShell from './PublicShell';
 import { loadSectorRanking, type SectorRow } from './SectorPanel';
+import { entryRisk } from '../lib/entryRisk';
 import {
   STAGE_NAME, STAGE_SUBTITLE, STAGE_BADGE, STAGE_ORDER, INDEX_LABEL,
   fmtDate, money, signed, setPageMeta,
@@ -48,6 +49,16 @@ function stageAdvice(r: StockRow): string {
     default:
       return '';
   }
+}
+
+/** The stop's distance, saying from which price: the planned entry while the breakout is pending. */
+function stopHint(r: StockRow): string | undefined {
+  const risk = entryRisk(r.price, r.base_resistance, r.stop_loss);
+  if (!risk) return undefined;
+  const pct = `${risk.pct.toFixed(1).replace('.', ',')} %`;
+  return risk.at === 'entry'
+    ? `Bajo el soporte. Riesgo del ${pct} entrando en ${money(risk.level, r.currency)}`
+    : `Bajo el soporte. Riesgo del ${pct} desde el precio`;
 }
 
 /** Consecutive weekly closes above (or below) the MM30, counted from the latest week. */
@@ -258,7 +269,7 @@ const StockPage: React.FC<{ slug: string }> = ({ slug }) => {
         <Stat label="Volumen semanal" value={r.volume_ratio == null ? '—' : `${r.volume_ratio.toFixed(1).replace('.', ',')}×`} hint="Última semana completa frente a su media" />
         <Stat label="Rango 52 semanas" value={<span className="text-base">{money(r.low52, r.currency)} – {money(r.high52, r.currency)}</span>} />
         {r.stage === 'STAGE_2' && r.stop_loss != null && (
-          <Stat label="Stop técnico" value={money(r.stop_loss, r.currency)} hint={r.stop_risk_pct != null ? `${r.stop_risk_pct.toFixed(1).replace('.', ',')} % bajo el precio, bajo el soporte` : undefined} />
+          <Stat label="Stop técnico" value={money(r.stop_loss, r.currency)} hint={stopHint(r)} />
         )}
         {benchStage && <Stat label="Mercado" value={benchStage} hint={`${r.benchmark ?? 'Índice de referencia'}: ${r.benchmark_stage === 'STAGE_4' ? 'Weinstein no compra contra un mercado bajista' : STAGE_SUBTITLE[r.benchmark_stage!]}`} />}
       </section>

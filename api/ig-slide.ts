@@ -10,7 +10,7 @@ import sharp from 'sharp';
 interface Row { symbol: string; name: string | null; label?: string; rs: number | null; extra?: string }
 interface Featured {
   symbol: string; name: string | null; stage: string; price: number | null; currency: string | null;
-  dist: number | null; rs: number | null; stop: number | null; stop_risk: number | null; reason: string;
+  dist: number | null; rs: number | null; stop: number | null; stop_risk: number | null; entry?: number | null; reason: string;
   chart: { c: number[]; ma: (number | null)[] } | null;
 }
 export interface Spec {
@@ -136,10 +136,13 @@ function render(spec: Spec, kind: string, n: number, total: number): El {
         h('div', { gap: 18, fontSize: 24, color: C.dim, marginTop: 14 },
           h('div', {}, '— cierre semanal'), h('div', { color: C.amber }, '- - MM30')),
         h('div', { gap: 16, marginTop: 28 },
-          ...[['Sobre MM30', `${signed(f.dist)} %`], ['Fuerza rel.', signed(f.rs)], ['Stop técnico', f.stop == null ? '—' : `${fmtNum(f.stop, 2)}${f.stop_risk != null ? ` (−${fmtNum(f.stop_risk, 0)} %)` : ''}`]].map(([k, v]) =>
+          ...[['Sobre MM30', `${signed(f.dist)} %`], ['Fuerza rel.', signed(f.rs)], ['Stop técnico', fmtNum(f.stop, 2)]].map(([k, v]) =>
             h('div', { flexDirection: 'column', background: C.card, borderRadius: 18, padding: '18px 24px', flexGrow: 1 },
               h('div', { fontSize: 22, color: C.mute, fontWeight: 700 }, k), h('div', { fontSize: 34, fontWeight: 900, color: '#fff' }, v)))),
-        h('div', { fontSize: 26, color: C.dim, marginTop: 24 }, f.reason));
+        f.stop != null && f.stop_risk != null
+          ? h('div', { fontSize: 26, color: C.text, fontWeight: 700, marginTop: 20 }, `Riesgo hasta el stop: ${fmtNum(f.stop_risk, 0)} % ${f.entry != null ? `entrando en ${fmtNum(f.entry, 2)}` : 'desde el precio de cierre'}`)
+          : null,
+        h('div', { fontSize: 26, color: C.dim, marginTop: 14 }, f.reason));
     }
     default:
       return frame(n, total,

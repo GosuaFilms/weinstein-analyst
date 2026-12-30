@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { supabase } from '../lib/supabase';
 import { SIGNAL_TYPE, type SignalType } from '../lib/signalType';
+import { entryRisk, loadResistances } from '../lib/entryRisk';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -54,6 +55,7 @@ const Stage2MonitorPanel: React.FC<Props> = ({ onAnalyze, onClose, isPro = false
   const [refreshMsg,   setRefreshMsg]   = useState('');
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [lastDate,   setLastDate]   = useState<string | null>(null);
+  const [resistances, setResistances] = useState<Map<string, number>>(new Map());
   const [filter,     setFilter]     = useState<Filter>('ALL');
   const [indexFilter, setIndexFilter] = useState<string>('ALL');
   const [error,      setError]      = useState<string | null>(null);
@@ -112,6 +114,7 @@ const Stage2MonitorPanel: React.FC<Props> = ({ onAnalyze, onClose, isPro = false
       });
 
       setToday(deduped as Stage2Row[]);
+      loadResistances().then(setResistances);
 
       // 3. Fetch yesterday's list for diff
       if (previousDate) {
@@ -460,19 +463,24 @@ const Stage2MonitorPanel: React.FC<Props> = ({ onAnalyze, onClose, isPro = false
                       </div>
 
                       {/* Stop loss */}
-                      {row.stop_loss !== null && (
-                        <div className="mb-3 px-2 py-1.5 bg-slate-50 dark:bg-slate-900/40 rounded-lg flex justify-between text-xs">
-                          <span className="text-slate-500 flex items-center gap-1">
-                            <i className="fas fa-shield text-rose-400 text-[10px]" /> Stop
-                          </span>
-                          <span className="font-bold text-rose-500">
-                            {row.stop_loss.toFixed(2)}
-                            {row.stop_risk_pct !== null && (
-                              <span className="ml-1 text-[10px] opacity-70">({row.stop_risk_pct.toFixed(1)}%)</span>
+                      {row.stop_loss !== null && (() => {
+                        const risk = resistances.size ? entryRisk(row.current_price, resistances.get(row.symbol), row.stop_loss) : null;
+                        return (
+                          <div className="mb-3 px-2 py-1.5 bg-slate-50 dark:bg-slate-900/40 rounded-lg text-xs">
+                            <div className="flex justify-between">
+                              <span className="text-slate-500 flex items-center gap-1">
+                                <i className="fas fa-shield text-rose-400 text-[10px]" /> Stop
+                              </span>
+                              <span className="font-bold text-rose-500">{row.stop_loss.toFixed(2)}</span>
+                            </div>
+                            {risk && (
+                              <p className="text-right text-[11px] text-slate-500 dark:text-slate-400">
+                                riesgo {risk.pct.toFixed(1).replace('.', ',')} % {risk.at === 'entry' ? `entrando en ${risk.level.toFixed(2)}` : 'desde el precio'}
+                              </p>
                             )}
-                          </span>
-                        </div>
-                      )}
+                          </div>
+                        );
+                      })()}
 
                       {/* Analyze button */}
                       <button

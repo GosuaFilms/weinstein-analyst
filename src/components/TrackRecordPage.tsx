@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { supabase } from '../lib/supabase';
+import { SIGNAL_TYPE, SIGNAL_TYPES, type SignalType } from '../lib/signalType';
 
 // Public, automatic track record. Every row comes from the daily Stage 2 scan
 // (table track_signals, written only by the stage2-daily function); nothing
@@ -28,6 +29,7 @@ interface Signal {
   benchmark_last: number | null;
   data_gap: boolean;
   volume_ratio: number | null;
+  signal_type?: SignalType | null;
 }
 
 interface Row extends Signal {
@@ -47,6 +49,8 @@ const INDEX_LABEL: Record<string, string> = {
 const METHOD = [
   'Cada día laborable, tras el cierre, la app escanea 7 índices (IBEX 35, S&P 100, NASDAQ, DAX, CAC 40, FTSE 100 y Euro Stoxx 50) con las reglas de Weinstein.',
   'Señal = al cierre del viernes, un valor que está en Etapa 2 y no lo estaba el viernes anterior, con fuerza relativa de Mansfield positiva, sin estar extendido (menos de un 15 % sobre su MM30) y con su mercado fuera de Etapa 4. Se toma el cierre del viernes. Se anota el volumen de esa semana frente a su media, para medir si las rupturas con volumen (≥2×) funcionan mejor, como sostiene Weinstein.',
+  'Cambio de reglas de entrada el 1 ene 2027: el mercado tiene que acompañar de verdad. Solo se abren señales si el índice de la región (S&P 500 en Estados Unidos, STOXX Europe 600 en Europa) cierra la semana por encima de su MM30 y esa media es más alta que cuatro semanas antes. Hasta entonces bastaba con que no estuviera en Etapa 4.',
+  'Desde esa fecha cada señal dice qué era: ruptura con volumen (precio más de un 1 % por encima del techo de su base y volumen semanal ≥2×), sobre su base sin volumen, o solo Etapa 2. Estar en Etapa 2 indica tendencia; el punto de compra de Weinstein es la ruptura con volumen.',
   'Salida = el primer cierre diario en o por debajo del stop inicial, o que el valor deje de estar en Etapa 2 al cierre semanal del viernes. Se toma el cierre de ese día.',
   'Cambio de reglas de salida el 26 nov 2026: hasta esa fecha, la salida por perder la Etapa 2 se tomaba en el primer escaneo diario fuera de Etapa 2; desde entonces se confirma con el cierre del viernes. Las señales cerradas antes no se han recalculado.',
   'Cambio de reglas de entrada el 27 nov 2026: hasta esa fecha, una señal se abría cualquier día en que el valor aparecía en Etapa 2 sin estar extendido, sin exigir fuerza relativa positiva ni mirar el mercado. Las señales abiertas antes se mantienen con sus reglas.',
@@ -72,6 +76,35 @@ const fmtDate = (d: string) =>
   new Date(`${d}T12:00:00Z`).toLocaleDateString('es-ES', { day: '2-digit', month: 'short', year: 'numeric' });
 
 const avg = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
+
+interface Group { label: string; hint: string; n: number; ret: number | null; excess: number | null; wins: number; days: number | null }
+
+const tone = (v: number | null) => (v === null ? 'text-slate-500' : v >= 0 ? 'text-emerald-400' : 'text-rose-400');
+
+const GroupTable: React.FC<{ rows: Group[] }> = ({ rows }) => (
+  <table className="w-full text-sm">
+    <thead>
+      <tr className="text-slate-500 text-[10px] uppercase tracking-wider text-right">
+        <th className="text-left font-bold pb-2">Señales</th>
+        <th className="font-bold pb-2 px-2">Resultado medio</th>
+        <th className="font-bold pb-2 px-2">Frente al índice</th>
+        <th className="font-bold pb-2 px-2">En positivo</th>
+        <th className="font-bold pb-2 pl-2 hidden sm:table-cell">Días de media</th>
+      </tr>
+    </thead>
+    <tbody>
+      {rows.map((g) => (
+        <tr key={g.label} className="border-t border-white/5 text-right tabular-nums">
+          <td className="text-left py-2.5" title={g.hint}><span className="text-white font-bold">{g.label}</span> <span className="text-slate-500">{g.n}</span></td>
+          <td className={`font-bold px-2 ${tone(g.ret)}`}>{pct(g.ret)}</td>
+          <td className={`font-bold px-2 ${tone(g.excess)}`}>{pct(g.excess)}</td>
+          <td className="text-slate-300 px-2 whitespace-nowrap">{g.n ? `${g.wins} de ${g.n}` : '—'}</td>
+          <td className="text-slate-300 pl-2 hidden sm:table-cell">{g.days === null ? '—' : Math.round(g.days)}</td>
+        </tr>
+      ))}
+    </tbody>
+  </table>
+);
 
 const TrackRecordPage: React.FC = () => {
   const [signals, setSignals] = useState<Signal[]>([]);
@@ -103,7 +136,6 @@ const TrackRecordPage: React.FC = () => {
 
   const closed = rows.filter((r) => r.status === 'closed');
   const open = rows.filter((r) => r.status === 'open');
-  const winners = closed.filter((r) => r.ret > 0);
   const since = rows.length ? rows.reduce((m, r) => (r.entry_date < m ? r.entry_date : m), rows[0].entry_date) : null;
   const lastUpdate = rows.reduce<string | null>((m, r) => (r.last_date && (!m || r.last_date > m) ? r.last_date : m), null);
 
@@ -111,12 +143,17 @@ const TrackRecordPage: React.FC = () => {
     { value: String(rows.length), label: 'Señales', sub: since ? `desde el ${fmtDate(since)}` : '—', color: 'text-blue-400' },
     { value: pct(avg(rows.map((r) => r.ret))), label: 'Resultado medio', sub: 'por señal, cerradas y abiertas', color: (avg(rows.map((r) => r.ret)) ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400' },
     { value: pct(avg(rows.filter((r) => r.excess !== null).map((r) => r.excess as number))), label: 'Frente al índice', sub: 'diferencia media con su ETF', color: (avg(rows.filter((r) => r.excess !== null).map((r) => r.excess as number)) ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400' },
-    { value: closed.length ? `${Math.round((winners.length / closed.length) * 100)}%` : '—', label: 'Cerradas en positivo', sub: `${winners.length} de ${closed.length} cerradas`, color: 'text-amber-400' },
+    { value: rows.length ? `${Math.round((rows.filter((r) => r.ret > 0).length / rows.length) * 100)}%` : '—', label: 'En positivo', sub: `${rows.filter((r) => r.ret > 0).length} de ${rows.length}, abiertas y cerradas`, color: 'text-amber-400' },
   ];
 
-  const withVol = rows.filter((r) => r.volume_ratio != null);
-  const volHi = withVol.filter((r) => (r.volume_ratio as number) >= 2);
-  const volLo = withVol.filter((r) => (r.volume_ratio as number) < 2);
+  const group = (label: string, hint: string, rs: Row[]) => ({
+    label, hint, n: rs.length, ret: avg(rs.map((r) => r.ret)),
+    excess: avg(rs.filter((r) => r.excess !== null).map((r) => r.excess as number)),
+    wins: rs.filter((r) => r.ret > 0).length, days: avg(rs.map((r) => r.days)),
+  });
+  const byStatus = [group('Abiertas', 'Valoradas al último cierre', open), group('Cerradas', 'Por stop o por salir de Etapa 2', closed)];
+  const typed = rows.filter((r) => r.signal_type);
+  const byType = SIGNAL_TYPES.map((t) => group(SIGNAL_TYPE[t].label, SIGNAL_TYPE[t].hint, typed.filter((r) => r.signal_type === t)));
 
   const visible = filter === 'all' ? rows : rows.filter((r) => r.status === filter);
   const FILTERS: { id: Filter; label: string; count: number }[] = [
@@ -166,7 +203,7 @@ const TrackRecordPage: React.FC = () => {
           </p>
           {lastUpdate && <p className="text-slate-600 text-xs mt-3">Actualizado con el cierre del {fmtDate(lastUpdate)}</p>}
           <p className="text-slate-500 text-xs mt-1">
-            Reglas actualizadas: desde el 26 nov 2026 las salidas, y desde el 27 nov 2026 las entradas, se confirman con el cierre del viernes; las entradas exigen además fuerza relativa positiva y mercado fuera de Etapa 4.{' '}
+            Reglas actualizadas: desde el 26 nov 2026 las salidas, y desde el 27 nov 2026 las entradas, se confirman con el cierre del viernes. Desde el 1 ene 2027 solo se abren señales con el mercado por encima de su MM30 ascendente, y cada una dice si es una ruptura con volumen.{' '}
             <button onClick={() => setShowMethod(true)} className="underline hover:text-slate-300">Ver reglas</button>
           </p>
         </div>
@@ -182,14 +219,26 @@ const TrackRecordPage: React.FC = () => {
           ))}
         </div>
 
-        {withVol.length > 0 && (
-          <div className="mb-8 rounded-2xl border border-white/5 bg-white/[0.02] px-5 py-4 text-sm text-slate-400">
-            <span className="text-white font-bold">¿Importa el volumen?</span>{' '}
-            Rupturas con volumen ≥2×: <strong className="text-white">{volHi.length}</strong> señales, resultado medio <strong className="text-white">{pct(avg(volHi.map((r) => r.ret)))}</strong>.
-            {' '}Sin ese volumen: <strong className="text-white">{volLo.length}</strong>, resultado medio <strong className="text-white">{pct(avg(volLo.map((r) => r.ret)))}</strong>.
-            <span className="text-slate-500"> Solo señales desde el 27 nov 2026.</span>
+        {/* ── Open and closed read together ── */}
+        {rows.length > 0 && (
+          <div className="mb-8 rounded-2xl border border-white/5 bg-white/[0.02] p-5">
+            <h2 className="text-white font-bold mb-1">Abiertas y cerradas, juntas</h2>
+            <p className="text-slate-400 text-sm mb-4">
+              Las señales que fallan se cierran pronto y las que funcionan siguen abiertas. Mirar solo las cerradas da una imagen peor que la real, y mirar solo las abiertas, una mejor.
+            </p>
+            <GroupTable rows={byStatus} />
           </div>
         )}
+
+        <div className="mb-8 rounded-2xl border border-white/5 bg-white/[0.02] p-5">
+          <h2 className="text-white font-bold mb-1">¿Etapa 2 o ruptura con volumen?</h2>
+          <p className="text-slate-400 text-sm">
+            Estar en Etapa 2 es una tendencia. El punto de compra de Weinstein es la ruptura de la base con el doble de volumen o más. Aquí se mide si de verdad funciona mejor.
+          </p>
+          {typed.length > 0
+            ? <div className="mt-4"><GroupTable rows={byType} /></div>
+            : !loading && <p className="text-slate-500 text-sm mt-2">Las señales llevan su tipo desde el 1 ene 2027. Todavía no hay ninguna.</p>}
+        </div>
 
         {/* ── Method ── */}
         <div className="mb-8 rounded-2xl border border-white/5 bg-white/[0.02]">
@@ -252,6 +301,11 @@ const TrackRecordPage: React.FC = () => {
                         <span className="text-white font-black">{r.symbol}</span>
                         <span className={`text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full border ${badge.cls}`}>{badge.label}</span>
                         <span className="text-[10px] text-slate-500 font-bold">{INDEX_LABEL[r.index_id] ?? r.index_id}</span>
+                        {r.signal_type && (
+                          <span title={SIGNAL_TYPE[r.signal_type].hint} className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${SIGNAL_TYPE[r.signal_type].cls}`}>
+                            {SIGNAL_TYPE[r.signal_type].label}
+                          </span>
+                        )}
                         {r.volume_ratio != null && (
                           <span
                             title="Volumen de la semana de entrada frente a su media de 30 semanas"

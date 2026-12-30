@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { supabase } from '../lib/supabase';
+import { SIGNAL_TYPE, type SignalType } from '../lib/signalType';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -18,6 +19,7 @@ interface Stage2Row {
   extended:      boolean;
   stop_loss:     number | null;
   stop_risk_pct: number | null;
+  signal_type?:  SignalType | null;
 }
 
 type Filter = 'ALL' | 'NEW' | 'EXIT';
@@ -416,6 +418,11 @@ const Stage2MonitorPanel: React.FC<Props> = ({ onAnalyze, onClose, isPro = false
                       <div className="mb-3">
                         <div className="font-black text-sm text-slate-900 dark:text-white">{row.symbol}</div>
                         <div className="text-xs text-slate-500 truncate" title={row.name}>{row.name}</div>
+                        {row.signal_type && (
+                          <div title={SIGNAL_TYPE[row.signal_type].hint} className={`mt-1 text-[11px] font-bold ${row.signal_type === 'breakout_volume' ? 'text-emerald-600 dark:text-emerald-400' : row.signal_type === 'breakout' ? 'text-amber-600 dark:text-amber-400' : 'text-slate-500'}`}>
+                            {SIGNAL_TYPE[row.signal_type].label}
+                          </div>
+                        )}
                       </div>
 
                       {/* Metrics */}

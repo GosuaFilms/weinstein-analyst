@@ -20,7 +20,8 @@ import { classifyStage } from '../_shared/weinstein.ts';
 import { INDICES } from '../_shared/indices.ts';
 import { sectorEtfOf } from '../_shared/sectors.ts';
 import { breadthByIndex } from '../_shared/breadth.ts';
-import { detectBreakout, weekStart, FAIL_BUFFER } from '../_shared/breakouts.ts';
+import { detectBreakout, signalType, weekStart, FAIL_BUFFER } from '../_shared/breakouts.ts';
+import { loadMarketFilter, marketRegionOf } from '../_shared/marketFilter.ts';
 import { trySendTelegram, notifyAdmin } from '../_shared/telegram.ts';
 import {
   stepTrackRecord, saveSignals, symbolCloseOn, daysBetween, isFriday, MAX_GAP_DAYS,
@@ -56,6 +57,9 @@ async function pooledMap<T, R>(items: T[], concurrency: number, fn: (item: T) =>
 // Prices of every stock scanned in this run (Stage 2 or not): exits need them
 const scannedPrices = new Map<string, number>();
 
+// Market filter (S&P 500 and STOXX 600), read once per run
+let marketFilter: ReturnType<typeof loadMarketFilter> | null = null;
+
 // Every stock scanned in this run, any stage, for the public pages /valor/<slug>
 // deno-lint-ignore no-explicit-any
 const pageRows = new Map<string, Record<string, any>>();
@@ -66,6 +70,8 @@ const round = (v: number | null | undefined, d = 4) => (v == null || !Number.isF
 async function scanIndexStage2(indexId: string, maxAgeMin?: number) {
   const indexDef = INDICES[indexId];
   if (!indexDef) return [];
+
+  const market = await (marketFilter ??= loadMarketFilter());
 
   const results = await pooledMap(indexDef.tickers, 8, async (ticker: string) => {
     try {
@@ -91,6 +97,7 @@ async function scanIndexStage2(indexId: string, maxAgeMin?: number) {
         });
       }
       if (cls.stage !== 'STAGE_2') return null;
+      const region = marketRegionOf(snap.symbol);
       return {
         index_id:      indexId,
         symbol:        snap.symbol,
@@ -106,6 +113,8 @@ async function scanIndexStage2(indexId: string, maxAgeMin?: number) {
         stop_loss:     snap.suggestedStopLoss,
         stop_risk_pct: snap.stopLossRiskPct,
         benchmark_stage: snap.benchmarkStage,
+        market_ok:     region ? market[region] : null,
+        signal_type:   signalType(snap.currentPrice, snap.baseResistance, snap.volumeRatio),
         sector_etf:    sector,
       };
     } catch {
@@ -196,7 +205,7 @@ async function saveStockPages(supabase: any, date: string): Promise<{ saved: num
 
 function formatTelegramMessage(
   date: string,
-  newEntries: { symbol: string; name: string; index_id: string; confidence: string }[],
+  newEntries: { symbol: string; name: string; index_id: string; confidence: string; signal_type?: string }[],
   exits:      { symbol: string; name: string; index_id: string }[],
   total:      number,
   gapDays:    number | null,
@@ -221,7 +230,8 @@ function formatTelegramMessage(
     lines.push(`🆕 <b>NUEVAS entradas en Stage 2 (${newEntries.length})</b>`);
     for (const s of newEntries.slice(0, 10)) {
       const conf = s.confidence === 'high' ? '🟢' : s.confidence === 'medium' ? '🟡' : '🔵';
-      lines.push(`  ${conf} <b>${s.symbol}</b> — ${s.name} [${s.index_id}]`);
+      const buy = s.signal_type === 'breakout_volume' ? ' · 🚀 ruptura con volumen' : '';
+      lines.push(`  ${conf} <b>${s.symbol}</b> — ${s.name} [${s.index_id}]${buy}`);
     }
     if (newEntries.length > 10) lines.push(`  … y ${newEntries.length - 10} más`);
     lines.push('');
@@ -250,6 +260,7 @@ function formatTelegramMessage(
 Deno.serve(async (req) => {
   const cors = handleCors(req);
   if (cors) return cors;
+  marketFilter = null; // a warm instance must not reuse yesterday's
 
   // Auth: cron secret (full run) or a valid user JWT (data refresh only)
   const cronSecret     = Deno.env.get('CRON_SECRET');
@@ -495,7 +506,7 @@ async function backfillTrack(supabase: any, from: string) {
   for (let page = 0; ; page++) {
     const { data, error } = await supabase
       .from('stage2_snapshots')
-      .select('scan_date, symbol, name, index_id, currency, current_price, confidence, stop_loss, distance_pct, mansfield_rs, extended, volume_ratio, benchmark_stage')
+      .select('scan_date, symbol, name, index_id, currency, current_price, confidence, stop_loss, distance_pct, mansfield_rs, extended, volume_ratio, benchmark_stage, market_ok, signal_type')
       .gte('scan_date', from)
       .order('scan_date')
       .range(page * 1000, page * 1000 + 999);

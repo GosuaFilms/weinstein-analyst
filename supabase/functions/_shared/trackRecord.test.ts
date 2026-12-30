@@ -53,3 +53,29 @@ Deno.test('before 27 Nov 2026 the old daily rule still applies (RS not checked)'
   const got = await enter('2026-11-26', [row('WEAKRS', { mansfield_rs: -1 })], null, new Set());
   assertEquals(got, ['WEAKRS']);
 });
+
+// ── Rules from 1 Jan 2027 ───────────────────────────────────────────────────
+const janFriday = { date: '2027-01-01', symbols: new Set<string>() };
+
+Deno.test('2027: a signal needs the market above a rising MM30; not in Stage 4 is no longer enough', async () => {
+  const got = await enter('2027-01-08', [
+    row('OK', { market_ok: true }),
+    row('TOPPING', { market_ok: false, benchmark_stage: 'STAGE_3' }),
+    row('UNKNOWN', { market_ok: null }),
+    row('MISSING'),
+  ], janFriday);
+  assertEquals(got, ['OK']);
+});
+
+Deno.test('December 2026 signals keep the old market rule', async () => {
+  assertEquals(await enter('2026-12-04', [row('OK', { market_ok: false, benchmark_stage: 'STAGE_3' })], lastFriday), ['OK']);
+});
+
+Deno.test('a signal keeps its type and the market check', async () => {
+  const signals: TrackSignal[] = [];
+  await stepTrackRecord(signals, {
+    date: '2027-01-08', prevDate: '2027-01-07', stage2: [row('BRK', { market_ok: true, signal_type: 'breakout_volume' })],
+    prevSymbols: new Set(), prevFriday: janFriday, scannedIndices: new Set(['SP100']), priceOn: async () => 100, dailyStopCheck: false,
+  });
+  assertEquals([signals[0].signal_type, signals[0].market_ok], ['breakout_volume', true]);
+});

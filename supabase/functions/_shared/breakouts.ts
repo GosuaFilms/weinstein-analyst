@@ -18,6 +18,15 @@ export interface ScanState {
 
 export type BreakoutKind = 'base' | 'continuation';
 
+// What a Stage 2 stock is really showing. Being in Stage 2 is a trend, not a buy point:
+// Weinstein buys the breakout above the base, with at least twice the usual volume.
+export type SignalType = 'breakout_volume' | 'breakout' | 'stage2';
+
+export function signalType(price: number | null, baseResistance: number | null, volumeRatio: number | null): SignalType {
+  if (price == null || baseResistance == null || price <= baseResistance * ENTRY_BUFFER) return 'stage2';
+  return (volumeRatio ?? 0) >= STRONG_VOLUME ? 'breakout_volume' : 'breakout';
+}
+
 /** A breakout between two consecutive scans, or null. */
 export function detectBreakout(prev: ScanState | undefined, cur: ScanState): { kind: BreakoutKind; entry: number } | null {
   if (!prev || prev.price == null || prev.base_resistance == null) return null;

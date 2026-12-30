@@ -9,6 +9,9 @@
 //    only the not-extended filter.
 //    Entries are only taken when the reference scan is recent — after a hole in
 //    the data we can't tell when the stock really entered.
+//    From MARKET_RULE_FROM the market filter is the 2027 plan's: the region's index (S&P 500
+//    or STOXX 600) must close the week above a rising MM30. Unknown = no entry.
+//    Each entry is labelled: breakout with volume, breakout without it, or just Stage 2.
 //  • Exit: the first daily close at or below the initial stop, or the stock no
 //    longer being in Stage 2 (exit = that day's close). Since WEEKLY_EXIT_FROM the
 //    Stage 2 exit is only confirmed on Friday's scan (weekly close, as Weinstein
@@ -16,6 +19,7 @@
 //  • Each signal is measured against its market's index ETF over the same days.
 //  • No commissions, slippage or dividends.
 
+import type { SignalType } from './breakouts.ts';
 import { getDailyCloses, pickBenchmark, toTdRef, type TdRef } from './marketData.ts';
 
 export const MAX_GAP_DAYS = 5;
@@ -24,6 +28,8 @@ export const WEEKLY_EXIT_FROM = '2026-11-26';
 
 /** From this date on, entries follow the weekly rules described above. */
 export const ENTRY_RULES_FROM = '2026-11-27';
+/** From this date on, the market must be above a rising MM30 (before: just not in Stage 4). */
+export const MARKET_RULE_FROM = '2027-01-01';
 /** The previous Friday scan must be the one a week before (7 days, plus slack for holidays). */
 export const MAX_WEEKLY_GAP_DAYS = 9;
 
@@ -42,6 +48,8 @@ export interface ScanRow {
   extended: boolean | null;
   volume_ratio?: number | null;
   benchmark_stage?: string | null;
+  market_ok?: boolean | null;
+  signal_type?: SignalType | null;
 }
 
 export interface TrackSignal {
@@ -69,6 +77,8 @@ export interface TrackSignal {
   data_gap: boolean;
   volume_ratio?: number | null;
   benchmark_stage?: string | null;
+  market_ok?: boolean | null;
+  signal_type?: SignalType | null;
 }
 
 export function daysBetween(a: string, b: string): number {
@@ -189,7 +199,7 @@ export async function stepTrackRecord(signals: TrackSignal[], input: StepInput):
       if (reference.has(r.symbol) || openSymbols.has(r.symbol)) continue;
       if (r.extended || r.current_price == null || r.current_price <= 0) continue;
       if (weekly && !((r.mansfield_rs ?? 0) > 0)) continue;
-      if (weekly && r.benchmark_stage === 'STAGE_4') continue;
+      if (date >= MARKET_RULE_FROM ? r.market_ok !== true : weekly && r.benchmark_stage === 'STAGE_4') continue;
       if (signals.some((s) => s.symbol === r.symbol && s.entry_date === date)) continue;
       const bench = await benchmarkOn(r.symbol, r.currency, date);
       signals.push({
@@ -200,6 +210,7 @@ export async function stepTrackRecord(signals: TrackSignal[], input: StepInput):
         status: 'open', exit_date: null, exit_price: null, exit_reason: null, benchmark_exit: null,
         last_date: date, last_price: r.current_price, benchmark_last: bench.price, data_gap: false,
         volume_ratio: r.volume_ratio ?? null, benchmark_stage: r.benchmark_stage ?? null,
+        market_ok: r.market_ok ?? null, signal_type: r.signal_type ?? null,
       });
       openSymbols.add(r.symbol);
       opened++;
@@ -212,7 +223,7 @@ const COLUMNS = [
   'symbol', 'name', 'index_id', 'currency', 'confidence', 'entry_date', 'entry_price', 'stop_loss',
   'distance_pct', 'mansfield_rs', 'benchmark_symbol', 'benchmark_entry', 'status', 'exit_date',
   'exit_price', 'exit_reason', 'benchmark_exit', 'last_date', 'last_price', 'benchmark_last', 'data_gap',
-  'volume_ratio', 'benchmark_stage',
+  'volume_ratio', 'benchmark_stage', 'market_ok', 'signal_type',
 ] as const;
 
 /** Writes signals back: updates by id, inserts the new ones. */

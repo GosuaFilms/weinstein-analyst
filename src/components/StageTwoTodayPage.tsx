@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { supabase } from '../lib/supabase';
+import { SIGNAL_TYPE, type SignalType } from '../lib/signalType';
 import { loadSectorRanking, type SectorRow } from './SectorPanel';
 
 // Public page /etapa-2: the latest daily Stage 2 scan (table stage2_snapshots,
@@ -20,6 +21,8 @@ interface Row {
   stop_loss: number | null;
   stop_risk_pct: number | null;
   sector_etf: string | null;
+  signal_type?: SignalType | null;
+  market_ok?: boolean | null;
 }
 
 const INDEX_LABEL: Record<string, string> = {
@@ -61,6 +64,7 @@ const StageTwoTodayPage: React.FC = () => {
   const [sort, setSort] = useState<Sort>('rs');
   const [sectors, setSectors] = useState<Map<string, SectorRow>>(new Map());
   const [strongSectors, setStrongSectors] = useState(false);
+  const [onlyBreakouts, setOnlyBreakouts] = useState(false);
 
   useEffect(() => {
     setMeta(
@@ -73,7 +77,7 @@ const StageTwoTodayPage: React.FC = () => {
       const date = last.scan_date as string;
       const [{ data: today }, { data: prev }] = await Promise.all([
         supabase.from('stage2_snapshots')
-          .select('symbol, name, index_id, currency, current_price, confidence, distance_pct, mansfield_rs, volume_ratio, extended, stop_loss, stop_risk_pct, sector_etf')
+          .select('*')
           .eq('scan_date', date),
         supabase.from('stage2_snapshots').select('scan_date').lt('scan_date', date).order('scan_date', { ascending: false }).limit(1).maybeSingle(),
       ]);
@@ -101,6 +105,12 @@ const StageTwoTodayPage: React.FC = () => {
   const uniqueCount = new Set(rows.map((r) => r.symbol)).size;
   const newCount = new Set(rows.filter(isNew).map((r) => r.symbol)).size;
 
+  const breakoutCount = new Set(rows.filter((r) => r.signal_type === 'breakout_volume').map((r) => r.symbol)).size;
+  const hasTypes = rows.some((r) => r.signal_type);
+  // Market filter per region: every row of a region carries the same value
+  const market = (us: boolean) => rows.find((r) => (['SP100', 'NASDAQ50'].includes(r.index_id)) === us && r.market_ok != null)?.market_ok ?? null;
+  const markets = [{ name: 'Estados Unidos (S&P 500)', ok: market(true) }, { name: 'Europa (STOXX 600)', ok: market(false) }].filter((m) => m.ok !== null);
+
   const visible = useMemo(() => {
     const key: Record<Sort, (r: Row) => number> = {
       rs: (r) => r.mansfield_rs ?? -Infinity,
@@ -111,11 +121,12 @@ const StageTwoTodayPage: React.FC = () => {
     return rows
       .filter((r) => (index === 'ALL' || r.index_id === index) && (!onlyNew || isNew(r)))
       .filter((r) => !strongSectors || (r.sector_etf != null && sectors.get(r.sector_etf)?.stage === 'STAGE_2'))
+      .filter((r) => !onlyBreakouts || r.signal_type === 'breakout_volume')
       // A stock in two indices (e.g. SAN.PA in CAC 40 and Euro Stoxx 50) is listed once under "Todos"
       .filter((r) => index !== 'ALL' || (!seen.has(r.symbol) && seen.add(r.symbol)))
       .sort((a, b) => key[sort](b) - key[sort](a));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows, index, onlyNew, sort, prevKeys, strongSectors, sectors]);
+  }, [rows, index, onlyNew, sort, prevKeys, strongSectors, sectors, onlyBreakouts]);
 
   const chip = (active: boolean) =>
     `shrink-0 px-3.5 py-2 rounded-xl text-xs font-black transition-all border ${active ? 'bg-amber-500 text-slate-900 border-amber-500' : 'bg-white/5 text-slate-400 hover:text-white border-white/5'}`;
@@ -158,6 +169,22 @@ const StageTwoTodayPage: React.FC = () => {
           )}
         </header>
 
+        {markets.length > 0 && (
+          <div className="mb-6 grid sm:grid-cols-2 gap-3">
+            {markets.map((m) => (
+              <div key={m.name} className={`rounded-2xl border px-4 py-3 text-sm ${m.ok ? 'border-emerald-500/20 bg-emerald-500/5' : 'border-rose-500/20 bg-rose-500/5'}`}>
+                <span className="text-white font-bold">{m.name}:</span>{' '}
+                {m.ok
+                  ? <span className="text-emerald-400">el mercado acompaña</span>
+                  : <span className="text-rose-400">el mercado no acompaña</span>}
+                <p className="text-slate-400 text-xs mt-0.5">
+                  {m.ok ? 'El índice cerró la semana sobre su MM30 ascendente.' : 'El índice no está sobre una MM30 ascendente: con estas reglas no se abre ninguna señal nueva.'}
+                </p>
+              </div>
+            ))}
+          </div>
+        )}
+
         {/* Filters */}
         <div className="flex gap-2 overflow-x-auto pb-2 mb-3">
           <button className={chip(index === 'ALL')} onClick={() => setIndex('ALL')}>Todos · {uniqueCount}</button>
@@ -169,6 +196,11 @@ const StageTwoTodayPage: React.FC = () => {
           {prevKeys && (
             <button className={chip(onlyNew)} onClick={() => setOnlyNew(!onlyNew)}>
               <i className="fas fa-bolt mr-1" /> Solo nuevas hoy ({newCount})
+            </button>
+          )}
+          {hasTypes && (
+            <button className={chip(onlyBreakouts)} onClick={() => setOnlyBreakouts(!onlyBreakouts)} title={SIGNAL_TYPE.breakout_volume.hint}>
+              <i className="fas fa-arrow-up-right-dots mr-1" /> Solo rupturas con volumen ({breakoutCount})
             </button>
           )}
           {sectors.size > 0 && (
@@ -195,6 +227,9 @@ const StageTwoTodayPage: React.FC = () => {
                     <div className="flex items-center gap-2 flex-wrap">
                       <a href={`/valor/${r.symbol.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`} className="text-white font-black hover:text-amber-400 hover:underline">{r.symbol}</a>
                       {isNew(r) && <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-400">Nueva</span>}
+                      {r.signal_type && (
+                        <span title={SIGNAL_TYPE[r.signal_type].hint} className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${SIGNAL_TYPE[r.signal_type].cls}`}>{SIGNAL_TYPE[r.signal_type].label}</span>
+                      )}
                       {r.extended && <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-400" title="Más de un 15 % sobre la MM30: Weinstein no compra tan lejos">Extendida</span>}
                       <span className="text-[10px] text-slate-500 font-bold">{INDEX_LABEL[r.index_id] ?? r.index_id}</span>
                       {r.sector_etf && sectors.get(r.sector_etf) && (() => {

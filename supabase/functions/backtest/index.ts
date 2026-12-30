@@ -8,16 +8,7 @@ import { handleCors, jsonResponse } from '../_shared/cors.ts';
 import { requireUser } from '../_shared/auth.ts';
 import { requirePaidPlan } from '../_shared/quota.ts';
 import { getWeeklyBars, toTdRef } from '../_shared/marketData.ts';
-
-export interface Stage2Period {
-  entryDate: string;       // ISO date string
-  entryPrice: number;
-  exitDate: string | null; // null = still active
-  exitPrice: number | null;
-  returnPct: number;       // (exit - entry) / entry * 100, or (now - entry) / entry * 100
-  weeksInStage2: number;
-  active: boolean;
-}
+import { findStage2Periods, sma, SMA_PERIOD, type Stage2Period } from '../_shared/backtest.ts';
 
 /** Weinstein price targets computed from the Stage 1 base pattern. */
 export interface PriceTargets {
@@ -72,12 +63,6 @@ export interface BacktestResult {
   activeEntry: Stage2Period | null;
   priceTargets: PriceTargets | null; // Only computed when activeEntry exists
   metrics: QuantMetrics | null;      // null when fewer than 2 completed trades
-}
-
-function sma(closes: number[], i: number, period: number): number | null {
-  if (i < period - 1) return null;
-  const slice = closes.slice(i - period + 1, i + 1);
-  return slice.reduce((a, b) => a + b, 0) / period;
 }
 
 function computeQuantMetrics(
@@ -249,62 +234,8 @@ Deno.serve(async (req) => {
     if (data.length < 35) return jsonResponse({ error: 'not enough history' }, 422);
 
     const closePrices = data.map(d => d.close);
-    const SMA_PERIOD     = 30;
-    const SLOPE_LOOKBACK = 4;
-
-    // Classify each week
-    type WeekClass = 'STAGE_2' | 'OTHER';
-    const classifications: WeekClass[] = data.map((_, i) => {
-      const s     = sma(closePrices, i, SMA_PERIOD);
-      const sPrev = sma(closePrices, i - SLOPE_LOOKBACK, SMA_PERIOD);
-      if (!s || !sPrev) return 'OTHER';
-      const price    = closePrices[i];
-      const smaRising = s > sPrev;
-      return price > s && smaRising ? 'STAGE_2' : 'OTHER';
-    });
-
     const currentPrice = closePrices[closePrices.length - 1];
-
-    // Find Stage 2 periods (entry = first week classified S2, exit = first week back to OTHER)
-    const periods: Stage2Period[] = [];
-    let inStage2  = false;
-    let entryIdx  = -1;
-
-    for (let i = 0; i < classifications.length; i++) {
-      const cls = classifications[i];
-      if (!inStage2 && cls === 'STAGE_2') {
-        inStage2 = true;
-        entryIdx = i;
-      } else if (inStage2 && cls !== 'STAGE_2') {
-        const entryPrice = data[entryIdx].close;
-        const exitPrice  = data[i - 1].close;
-        periods.push({
-          entryDate:     new Date(data[entryIdx].ts * 1000).toISOString().split('T')[0],
-          entryPrice,
-          exitDate:      new Date(data[i - 1].ts * 1000).toISOString().split('T')[0],
-          exitPrice,
-          returnPct:     +((exitPrice - entryPrice) / entryPrice * 100).toFixed(2),
-          weeksInStage2: i - entryIdx,
-          active:        false,
-        });
-        inStage2 = false;
-        entryIdx = -1;
-      }
-    }
-
-    // Still in Stage 2 at end of data
-    if (inStage2 && entryIdx !== -1) {
-      const entryPrice = data[entryIdx].close;
-      periods.push({
-        entryDate:     new Date(data[entryIdx].ts * 1000).toISOString().split('T')[0],
-        entryPrice,
-        exitDate:      null,
-        exitPrice:     null,
-        returnPct:     +((currentPrice - entryPrice) / entryPrice * 100).toFixed(2),
-        weeksInStage2: data.length - entryIdx,
-        active:        true,
-      });
-    }
+    const { periods, activeIdx: entryIdx } = findStage2Periods(data);
 
     const completed = periods.filter(p => !p.active);
     const winRate   = completed.length > 0

@@ -791,7 +791,7 @@ const AnalysisDisplay: React.FC<Props> = ({ data, isSaved, onSave, ticker, langu
               {/* Blurred preview */}
               <div className="space-y-3 pointer-events-none select-none" style={{ filter: 'blur(6px)', opacity: 0.4 }}>
                 <div className="grid grid-cols-3 gap-2">
-                  {['S2', '75%', '+18%'].map((v, i) => (
+                  {['S2', '··', '··'].map((v, i) => (
                     <div key={i} className="bg-slate-50 dark:bg-slate-800/60 rounded-xl p-3 text-center">
                       <p className="text-[10px] text-slate-400 uppercase tracking-wider">——</p>
                       <p className="text-lg font-black text-slate-900 dark:text-white">{v}</p>
@@ -840,6 +840,12 @@ const AnalysisDisplay: React.FC<Props> = ({ data, isSaved, onSave, ticker, langu
                   </p>
                 </div>
               </div>
+
+              <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+                {language === Language.ES
+                  ? 'Entrada y salida al cierre semanal. La salida es el cierre de la semana en que el valor deja la Etapa 2, no el mejor momento anterior. Sin comisiones. Lo normal en este método es acertar menos de la mitad de las veces y que unas pocas ganancias grandes compensen el resto.'
+                  : 'Entry and exit at the weekly close. The exit is the close of the week the stock leaves Stage 2, not the better one before it. No commissions. With this method it is normal to win less than half the time, with a few large gains making up for the rest.'}
+              </p>
 
               {/* ── Quant Metrics Panel ── */}
               {backtest.metrics && (() => {

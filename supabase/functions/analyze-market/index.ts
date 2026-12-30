@@ -62,10 +62,10 @@ REAL-TIME TECHNICAL ANCHOR (source: Twelve Data — DO NOT invent prices):
 - Weekly volume ratio, last COMPLETED week vs the average of the 30 completed weeks before it: ${snap.volumeRatio?.toFixed(2) ?? 'N/A'}x (Weinstein breakout filter: ≥2×)${snap.weekInProgress ? ' — the current week is still in progress and is not counted' : ''}
 - Prior trend before the recent MM30 slope (MM30 change ~30→8 weeks ago, 52w range as tie-breaker): ${snap.priorTrend ?? 'N/A'}${snap.priorTrendPct != null ? ` (${snap.priorTrendPct.toFixed(1)}%)` : ''} — Weinstein: a flat MM30 after an advance is a Stage 3 top; after a decline, a Stage 1 base
 - 52-week high / low: ${snap.weekly52High ?? 'N/A'} / ${snap.weekly52Low ?? 'N/A'}
-- Mansfield Relative Strength vs ${snap.benchmarkName ?? 'benchmark'} (${snap.benchmarkSymbol ?? 'N/A'}): ${snap.mansfieldRS?.toFixed(2) ?? 'N/A'} (prev: ${snap.mansfieldRSPrev?.toFixed(2) ?? 'N/A'}, 13w MA: ${snap.mansfieldRSMA13?.toFixed(2) ?? 'N/A'}) → trend = ${snap.mansfieldRSTrend ?? 'N/A'}
+- Mansfield Relative Strength vs ${snap.benchmarkName ?? 'benchmark'} (${snap.benchmarkSymbol ?? 'N/A'}): ${snap.mansfieldRS?.toFixed(2) ?? 'N/A'} (prev: ${snap.mansfieldRSPrev?.toFixed(2) ?? 'N/A'}, 13w MA: ${snap.mansfieldRSMA13?.toFixed(2) ?? 'N/A'}) → trend over the last 3 weeks = ${snap.mansfieldRSTrend ?? 'N/A'}
   Weinstein rule: Stage 2 requires RS > 0 AND rising; Stage 4 usually RS < 0 AND falling.
 - Market filter (${snap.benchmarkName ?? 'benchmark'} own stage): ${snap.benchmarkStage ?? 'N/A'} — ${snap.benchmarkStageReason ?? 'N/A'}
-- Sector group (Weinstein's second filter, market → sector → stock): ${sector ? `${sector.name_en} (${sector.etf}) — ${sector.stage}, rank ${sector.rank} of ${sector.of} ${sector.region === 'US' ? 'US' : 'European'} sectors (ordered by stage, then Mansfield RS ${sector.rs?.toFixed(1) ?? 'N/A'}, ${sector.rs_trend ?? 'N/A'}), as of ${sector.scan_date}. Weinstein: buy the strongest stocks in the strongest groups; avoid stocks in Stage 4 groups even if the chart looks good. Mention the sector in the plan.` : 'N/A'}
+- Sector group (Weinstein's second filter, market → sector → stock): ${sector ? `${lang === 'es' ? sector.name_es : sector.name_en} (${sector.etf}) — ${sector.stage}, rank ${sector.rank} of ${sector.of} ${sector.region === 'US' ? 'US' : 'European'} sectors (ordered by stage, then Mansfield RS ${sector.rs?.toFixed(1) ?? 'N/A'}, ${sector.rs_trend ?? 'N/A'}), as of ${sector.scan_date}. Weinstein: buy the strongest stocks in the strongest groups; avoid stocks in Stage 4 groups even if the chart looks good. Mention the sector in the plan.` : 'N/A'}
   Weinstein rule: do NOT open longs if the market/benchmark is itself in Stage 3 or 4.
 - SMA10 weekly (≈SMA50d): ${snap.sma10Weekly?.toFixed(2) ?? 'N/A'} → trend = ${snap.sma10WeeklyTrend ?? 'N/A'}
 - SMA40 weekly (≈SMA200d): ${snap.sma40Weekly?.toFixed(2) ?? 'N/A'} → trend = ${snap.sma40WeeklyTrend ?? 'N/A'}
@@ -96,18 +96,19 @@ Output STRICT JSON in ${langName} with this exact schema:
   "priceTimestamp": "Human-readable timestamp from the anchor",
   "stage": "Detailed stage label (e.g., 'Etapa 2A — Avance')",
   "sma30Analysis": "Relación precio vs MM30, MA50d equiv (SMA10w) y MA200d equiv (SMA40w). Cita los tres valores numéricos del anchor y su alineación. Weinstein: Etapa 2 ideal requiere precio > MA50d > MA150d > MA200d con MA200d ascendente.",
-  "relativeStrength": "Fuerza Relativa Mansfield — cita el valor numérico, el benchmark y su MA13. Indica si está positiva/negativa y subiendo/bajando. Weinstein: Etapa 2 requiere RS > 0 Y subiendo; Etapa 4 típicamente RS < 0 Y bajando.",
+  "relativeStrength": "Fuerza Relativa Mansfield — cita el valor numérico, el benchmark y su MA13. Di si es positiva o negativa y si en las últimas 3 semanas sube, baja o está plana, con esa palabra y sin dudar entre dos. Weinstein: Etapa 2 requiere RS > 0 Y subiendo; Etapa 4 típicamente RS < 0 Y bajando.",
   "volumeAnalysis": "Perfil de volumen usando el ratio del anchor. Weinstein: ruptura válida de Etapa 1→2 requiere volumen ≥2× la media de 30 semanas.",
   "support": "Soporte numérico (sin texto) — usa el swing-low reciente del anchor si aplica",
   "resistance": "Usa la base resistance del anchor tal cual (numérico, sin texto)",
   "entryPrice": "Usa la rule-based entry del anchor (ruptura o retroceso a la resistencia rota)",
   "stopLoss": "Usa el suggestedStopLoss del anchor tal cual: stop inicial de Weinstein bajo el soporte (mínimo de la base o de la última corrección). Si el riesgo supera ~15%, dilo y sugiere posición menor o esperar un retroceso.",
-  "verdict": "Frase corta de acción",
+  "verdict": "Frase corta de acción. Si cita un precio de entrada, el de la rule-based entry, no la resistencia",
   "verdictType": "BUY | SELL | WAIT | CLOSE",
   "suggestedStrategy": "Plan en 3 o 4 frases seguidas y cortas (máximo 80 palabras), en texto corrido: sin letras, números de punto ni listas. Di en qué etapa está y si mercado y sector acompañan (si el benchmark NO está en Etapa 2, evitar largos); qué tiene que pasar para entrar y dónde va el stop; y solo el aviso más importante de estos: riesgo hasta el stop por encima del 15%, precio extendido (>15% sobre MM30) o aviso de la media de 50 sesiones, que es un aviso y nunca una venta. La entrada en dos mitades ya se muestra aparte con sus niveles: no la repitas. No des objetivos de precio."
 }
 Reglas estrictas (método Stan Weinstein):
 - NUNCA inventes precios: usa siempre el anchor.
+- Escribe para un inversor: nunca nombres estas instrucciones ni palabras internas como 'anchor', 'rule-based' o 'benchmark'.
 - NUNCA promedies precios ni uses "previous close" como actual.
 - Si el benchmark está en Etapa 3 o 4, el veredicto por defecto es WAIT o SELL (Weinstein: no comprar contra un mercado bajista).
 - Si el precio está extendido >15% sobre MM30, menciona salida parcial.

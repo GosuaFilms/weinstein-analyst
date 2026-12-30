@@ -105,7 +105,7 @@ export function entryPlan(i: EntryPlanInput, es: boolean): EntryPlan | null {
   const badMarket = i.benchmarkStage != null && i.benchmarkStage !== 'STAGE_2';   // same filter as the analysis
   const bench = i.benchmarkName ?? (es ? 'El mercado' : 'The market');
   const note = badMarket
-    ? (es ? `${bench} no acompaña (Etapa ${i.benchmarkStage!.slice(-1)}): con este mercado el método no abre ninguna de las dos.` : `${bench} is in Stage ${i.benchmarkStage!.slice(-1)}: the method opens neither half in this market.`)
+    ? (es ? `${i.benchmarkName ? 'El ' : ''}${bench} no acompaña (Etapa ${i.benchmarkStage!.slice(-1)}): con este mercado el método no abre ninguna de las dos.` : `${bench} is in Stage ${i.benchmarkStage!.slice(-1)}: the method opens neither half in this market.`)
     : i.extended
     ? (es ? 'Ahora está extendido (más de un 15 % sobre su MM30): toca esperar.' : 'It is extended now (over 15% above its MM30): wait.')
     : null;

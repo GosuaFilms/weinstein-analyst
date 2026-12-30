@@ -1,7 +1,7 @@
 import React, { useState, useRef } from 'react';
 import { Language, OperationAnalysisResult, Settings } from '../types';
 import { analyzeOperation } from '../lib/api';
-import { canvasToPagedPdf } from '../lib/pdfExport';
+import { canvasToPagedPdf, withPageStyles } from '../lib/pdfExport';
 // html2canvas and jspdf are loaded on-demand to keep the initial bundle small
 
 interface Props {
@@ -112,14 +112,15 @@ const OperationAnalyzer: React.FC<Props> = ({ language, settings, onSave, initia
         import('html2canvas'),
         import('jspdf'),
       ]);
-      const canvas = await html2canvas(displayRef.current, {
+      const report = displayRef.current;
+      const canvas = await withPageStyles(() => html2canvas(report, {
         backgroundColor: isDark ? '#0f172a' : '#ffffff',
         scale: 2,
         logging: false,
         useCORS: true,
         allowTaint: true,
         ignoreElements: (e) => e.hasAttribute('data-html2canvas-ignore')
-      });
+      }));
 
       const fileName = `operacion-${result?.tickerSymbol || ticker || 'asset'}`;
       if (format === 'png') {

@@ -5,7 +5,7 @@ import { AnalysisResult, Verdict, Language } from '../types';
 import TradingViewWidget from './TradingViewWidget';
 import { useBacktest } from '../hooks/useBacktest';
 import { usePlan } from '../hooks/usePlan';
-import { canvasToPagedPdf, keepTogether, withTextBaselineFix } from '../lib/pdfExport';
+import { canvasToPagedPdf, keepTogether, withPageStyles } from '../lib/pdfExport';
 import { createShareLink, unshare } from '../lib/shareAnalysis';
 import { ageText, warningText, warningTitle } from '../../supabase/functions/_shared/stageTiming';
 
@@ -129,7 +129,7 @@ const AnalysisDisplay: React.FC<Props> = ({ data, isSaved, onSave, ticker, langu
       shareCardRef.current.style.left = '0';
       await new Promise(r => setTimeout(r, 100));
       const card = shareCardRef.current;
-      const canvas = await withTextBaselineFix(() => html2canvas(card, {
+      const canvas = await withPageStyles(() => html2canvas(card, {
         backgroundColor: '#080e1a',
         scale: 2,
         logging: false,
@@ -163,7 +163,7 @@ const AnalysisDisplay: React.FC<Props> = ({ data, isSaved, onSave, ticker, langu
       ]);
       const report = displayRef.current;
       const blocks = keepTogether(report, 2);
-      const canvas = await withTextBaselineFix(() => html2canvas(report, {
+      const canvas = await withPageStyles(() => html2canvas(report, {
         backgroundColor: isDark ? '#0f172a' : '#ffffff',
         scale: 2,
         logging: false,
@@ -1092,6 +1092,7 @@ const AnalysisDisplay: React.FC<Props> = ({ data, isSaved, onSave, ticker, langu
           borderRadius: '16px',
           overflow: 'hidden',
           fontFamily: 'Arial Black, Arial, sans-serif',
+          lineHeight: 1.3,
           zIndex: 9999,
         }}
       >
@@ -1134,7 +1135,7 @@ const AnalysisDisplay: React.FC<Props> = ({ data, isSaved, onSave, ticker, langu
                   : /(stage|etapa) 3/.test(st) ? ['rgba(245,158,11,0.15)', 'rgba(245,158,11,0.3)', '#fbbf24']
                   : /(stage|etapa) 4/.test(st) ? ['rgba(239,68,68,0.15)', 'rgba(239,68,68,0.3)', '#f87171']
                   : ['rgba(148,163,184,0.15)', 'rgba(148,163,184,0.3)', '#cbd5e1'];
-                return { marginTop: '12px', display: 'inline-block', padding: '5px 14px', borderRadius: '20px', background: bg, border: `1px solid ${bd}`, color: fg, fontSize: '11px', fontWeight: 900, letterSpacing: '2px' };
+                return { marginTop: '12px', display: 'inline-block', padding: '5px 14px', borderRadius: '20px', background: bg, border: `1px solid ${bd}`, color: fg, fontSize: '11px', fontWeight: 900, letterSpacing: '1px', whiteSpace: 'nowrap' as const };
               })()}>
                 {data.stage || 'Stage Analysis'}
               </div>
@@ -1151,7 +1152,7 @@ const AnalysisDisplay: React.FC<Props> = ({ data, isSaved, onSave, ticker, langu
             }}>
               <div style={{ fontSize: '11px', fontWeight: 700, letterSpacing: '2px', color: '#64748b', marginBottom: '6px' }}>VEREDICTO</div>
               <div style={{
-                fontSize: '22px',
+                fontSize: (data.verdict || '').length > 60 ? '18px' : '22px',
                 fontWeight: 900,
                 letterSpacing: '-0.5px',
                 color: data.verdictType === 'BUY' ? '#34d399' : data.verdictType === 'SELL' ? '#f87171' : '#fbbf24',

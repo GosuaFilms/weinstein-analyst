@@ -1,4 +1,5 @@
 import { supabase } from './supabase';
+import { withPageStyles } from './pdfExport';
 
 // Public link for one analysis: /a/<id>?ref=<invite code>. The server copies the
 // result it produced (ai_results) into shared_analyses, so only real analyses can
@@ -15,7 +16,7 @@ async function uploadCard(id: string, card: HTMLElement): Promise<void> {
   card.style.left = '0';
   try {
     await new Promise((r) => setTimeout(r, 60));
-    const canvas = await html2canvas(card, { backgroundColor: '#080e1a', scale: 2, logging: false, useCORS: true });
+    const canvas = await withPageStyles(() => html2canvas(card, { backgroundColor: '#080e1a', scale: 2, logging: false, useCORS: true }));
     const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/png'));
     if (!blob) return;
     const { error } = await supabase.storage.from('share-cards').upload(`${id}.png`, blob, { contentType: 'image/png', upsert: false });

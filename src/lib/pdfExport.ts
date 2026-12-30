@@ -53,13 +53,28 @@ function cut(blocks: Block[], idealY: number, minY: number): number | null {
   return null;
 }
 
-/** html2canvas measures the text baseline with an <img>, and Tailwind makes images
- *  display:block: every text came out some pixels low, cut inside its label. */
-export async function withTextBaselineFix<T>(capture: () => Promise<T>): Promise<T> {
-  const style = document.createElement('style');
-  style.textContent = 'body > div > img { display: inline !important; }';
-  document.head.appendChild(style);
-  try { return await capture(); } finally { style.remove(); }
+/** Prepares the page for html2canvas and undoes it afterwards.
+ *  1. html2canvas copies the page and downloads its stylesheet again. In a tab opened
+ *     before a new version was published that file no longer exists and the capture came
+ *     out unstyled: the rules already loaded are written inline, so nothing is downloaded.
+ *  2. It measures the text baseline with an <img>, and Tailwind makes images
+ *     display:block: every text came out some pixels low, cut inside its label. */
+export async function withPageStyles<T>(capture: () => Promise<T>): Promise<T> {
+  const added: HTMLStyleElement[] = [];
+  const add = (css: string, after?: Element) => {
+    const style = document.createElement('style');
+    style.textContent = css;
+    if (after) after.after(style); else document.head.appendChild(style);
+    added.push(style);
+  };
+  document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]').forEach((link) => {
+    try {
+      const rules = link.sheet?.cssRules;
+      if (rules?.length) add(Array.from(rules, (r) => r.cssText).join('\n'), link);
+    } catch { /* another domain (icons): its address does not change, the copy can load it */ }
+  });
+  add('body > div > img { display: inline !important; }');
+  try { return await capture(); } finally { added.forEach((s) => s.remove()); }
 }
 
 export function canvasToPagedPdf(canvas: HTMLCanvasElement, JsPDFCtor: typeof JsPDF, background: string, blocks: Block[] = []): JsPDF {

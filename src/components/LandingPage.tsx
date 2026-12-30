@@ -41,7 +41,7 @@ const FEATURES = [
     color: 'text-rose-400',
     bg: 'bg-rose-500/10 border-rose-500/20',
     title: 'Backtest Stage 2',
-    desc: 'Simula cómo habría funcionado la estrategia Weinstein en cualquier activo durante los últimos años. Rentabilidad histórica, drawdown y comparativa vs Buy & Hold.',
+    desc: 'Simula cómo habría funcionado la estrategia Weinstein en cualquier activo durante los últimos años. Rentabilidad histórica y máxima caída (drawdown).',
   },
   {
     icon: 'fa-newspaper',

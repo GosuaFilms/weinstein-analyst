@@ -1,5 +1,7 @@
 // POST /functions/v1/stage2-daily
-// Runs every weekday at 22:00 UTC via pg_cron (after US market close).
+// Runs every weekday from 22:00 UTC via pg_cron (after US market close), in batches: 22:00
+// and 22:04, plus two spare ones at 22:08 and 22:12 ({"last":true}). Each batch scans the indices still missing
+// (see _shared/scanRun.ts); the one that completes them does steps 3 and 4, once a day.
 // For each configured index:
 //   1. Scans all tickers and keeps only Stage 2 results
 //   2. Saves them to stage2_snapshots
@@ -22,6 +24,7 @@ import { sectorEtfOf } from '../_shared/sectors.ts';
 import { breadthByIndex } from '../_shared/breadth.ts';
 import { detectBreakout, signalType, weekStart, FAIL_BUFFER } from '../_shared/breakouts.ts';
 import { loadMarketFilter, marketRegionOf } from '../_shared/marketFilter.ts';
+import { diffScans, finishRun, loadRun, mergeScans, saveScan, startBudgetMs, MIN_SCANNED, type IndexScan } from '../_shared/scanRun.ts';
 import { trySendTelegram, notifyAdmin } from '../_shared/telegram.ts';
 import {
   stepTrackRecord, saveSignals, symbolCloseOn, daysBetween, isFriday, MAX_GAP_DAYS,
@@ -54,35 +57,29 @@ async function pooledMap<T, R>(items: T[], concurrency: number, fn: (item: T) =>
 
 // ─── Stage 2 scanner for one index ───────────────────────────────────────────
 
-// Prices of every stock scanned in this run (Stage 2 or not): exits need them
-const scannedPrices = new Map<string, number>();
-
 // Market filter (S&P 500 and STOXX 600), read once per run
 let marketFilter: ReturnType<typeof loadMarketFilter> | null = null;
-
-// Every stock scanned in this run, any stage, for the public pages /valor/<slug>
-// deno-lint-ignore no-explicit-any
-const pageRows = new Map<string, Record<string, any>>();
 
 export const slugOf = (symbol: string) => symbol.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 const round = (v: number | null | undefined, d = 4) => (v == null || !Number.isFinite(v) ? null : Math.round(v * 10 ** d) / 10 ** d);
 
 async function scanIndexStage2(indexId: string, maxAgeMin?: number) {
   const indexDef = INDICES[indexId];
-  if (!indexDef) return [];
+  if (!indexDef) throw new Error(`índice desconocido: ${indexId}`);
+  // Every stock with a price, any stage: exits need the prices, and /valor/<slug> the pages
+  const prices: IndexScan['prices'] = [];
+  const pages: IndexScan['pages'] = [];
 
   const market = await (marketFilter ??= loadMarketFilter());
 
   const results = await pooledMap(indexDef.tickers, 8, async (ticker: string) => {
     try {
       const snap = await getTechnicalSnapshot(ticker, 30, maxAgeMin ? { maxAgeMin } : {});
-      if (Number.isFinite(snap.currentPrice) && snap.currentPrice > 0) scannedPrices.set(snap.symbol, snap.currentPrice);
       const cls  = classifyStage(snap);
       const sector = await sectorEtfOf(snap.symbol).catch(() => null);
-      const prev = pageRows.get(snap.symbol);
-      if (prev) prev.index_ids.push(indexId);
-      else if (Number.isFinite(snap.currentPrice) && snap.currentPrice > 0) {
-        pageRows.set(snap.symbol, {
+      if (Number.isFinite(snap.currentPrice) && snap.currentPrice > 0) {
+        prices.push([snap.symbol, snap.currentPrice]);
+        pages.push({
           symbol: snap.symbol, slug: slugOf(snap.symbol), name: snap.name, currency: snap.currency,
           index_ids: [indexId], price: round(snap.currentPrice), change_pct: round(snap.changePercent, 2),
           stage: cls.stage, confidence: cls.confidence, reasoning: cls.reasoning,
@@ -122,16 +119,20 @@ async function scanIndexStage2(indexId: string, maxAgeMin?: number) {
     }
   });
 
-  return results.filter((r): r is NonNullable<typeof r> => r !== null);
+  // Too many stocks without data (provider limit or outage): better retry than save half an index
+  if (prices.length < indexDef.tickers.length * MIN_SCANNED) {
+    throw new Error(`solo ${prices.length} de ${indexDef.tickers.length} valores con datos`);
+  }
+  return { rows: results.filter((r): r is NonNullable<typeof r> => r !== null), pages, prices };
 }
+type Stage2Row = Awaited<ReturnType<typeof scanIndexStage2>>['rows'][number];
 
 // ─── Public stock pages ───────────────────────────────────────────────────────
 
 // Upserts every scanned stock into stock_pages, carrying "in this stage since"
 // forward while the stage holds, and appends one row to stock_stage_history.
 // deno-lint-ignore no-explicit-any
-async function saveStockPages(supabase: any, date: string): Promise<{ saved: number; changed: number; error?: string; breadth?: string[]; breakouts?: string[] }> {
-  const rows = [...pageRows.values()];
+async function saveStockPages(supabase: any, date: string, rows: IndexScan['pages']): Promise<{ saved: number; changed: number; error?: string; breadth?: string[]; breakouts?: string[] }> {
   if (!rows.length) return { saved: 0, changed: 0 };
   const prev = new Map<string, { stage: string; stage_since: string | null; prev_stage: string | null; scan_date: string; price: number | null; base_resistance: number | null }>();
   for (let i = 0; i < rows.length; i += 200) {
@@ -329,13 +330,16 @@ Deno.serve(async (req) => {
   if ((body as { action?: string }).action === 'pages_only') {
     if (!isCron) return jsonResponse({ error: 'forbidden' }, 403);
     const b = body as { date?: string; max_age_min?: number };
+    const scans = new Map<string, IndexScan>();
     for (const indexId of DAILY_INDICES) {
-      try { await scanIndexStage2(indexId, b.max_age_min ?? 24 * 60); } catch (e) { console.error(`[pages_only] ${indexId}:`, e); }
+      try { scans.set(indexId, await scanIndexStage2(indexId, b.max_age_min ?? 24 * 60)); } catch (e) { console.error(`[pages_only] ${indexId}:`, e); }
     }
-    return jsonResponse(await saveStockPages(supabase, b.date ?? new Date().toISOString().slice(0, 10)));
+    return jsonResponse(await saveStockPages(supabase, b.date ?? new Date().toISOString().slice(0, 10), mergeScans(DAILY_INDICES, scans).pages));
   }
 
   const today = new Date().toISOString().slice(0, 10); // YYYY-MM-DD
+  const startedAt = Date.now();
+  const lastBatch = (body as { last?: boolean }).last === true;
 
   // Manual refresh: paid plans only, not at weekends, and throttled for everyone
   if (!isCron) {
@@ -354,15 +358,18 @@ Deno.serve(async (req) => {
 
   try {
     // ── 1. Scan indices sequentially, saving after each one ──────────────────
-    // Sequential (not parallel) to avoid timeouts on free-tier edge functions.
-    // Results are saved to DB after each index so partial progress is kept.
-    console.log(`[stage2-daily] scanning ${DAILY_INDICES.length} indices for ${today}…`);
-    const allStage2: ReturnType<typeof scanIndexStage2> extends Promise<infer T> ? T : never[] = [];
-    const failedIndices: string[] = [];
+    // Sequential, to stay within the provider's per-minute limit. Each index is saved as
+    // soon as it is done; the nightly run continues where the previous batch stopped.
+    const run = isCron ? await loadRun(supabase, today) : { scans: new Map<string, IndexScan>(), finished: false };
+    if (run.finished) return jsonResponse({ ok: true, date: today, skipped: 'already finished' });
+    console.log(`[stage2-daily] ${today}: ${run.scans.size} of ${DAILY_INDICES.length} indices already scanned`);
     for (const indexId of DAILY_INDICES) {
+      if (run.scans.has(indexId)) continue;
+      if (isCron && Date.now() - startedAt > startBudgetMs(lastBatch)) break;
       try {
         console.log(`[stage2-daily] scanning ${indexId}…`);
-        const rows = await scanIndexStage2(indexId);
+        const scan = await scanIndexStage2(indexId);
+        const rows = scan.rows;
         if (rows.length > 0) {
           const toSave = rows.map(r => ({ ...r, scan_date: today }));
           const { error: saveErr } = await supabase.from('stage2_snapshots').upsert(toSave, { onConflict: 'scan_date,index_id,symbol' });
@@ -374,13 +381,22 @@ Deno.serve(async (req) => {
           if (delErr) console.error(`[stage2-daily] ${indexId} cleanup failed:`, delErr.message);
           console.log(`[stage2-daily] ${indexId}: ${rows.length} Stage 2 stocks saved`);
         }
-        allStage2.push(...rows);
+        if (isCron) await saveScan(supabase, today, indexId, scan);
+        run.scans.set(indexId, scan);
       } catch (e) {
-        failedIndices.push(indexId);
         console.error(`[stage2-daily] ${indexId} failed:`, e);
       }
     }
 
+    const failedIndices = DAILY_INDICES.filter((id) => !run.scans.has(id));
+    // The next batch scans what is missing; only the last one closes the day without it
+    if (isCron && failedIndices.length && !lastBatch) {
+      console.log(`[stage2-daily] left for the next batch: ${failedIndices.join(', ')}`);
+      return jsonResponse({ ok: true, date: today, partial: true, scanned: [...run.scans.keys()], pending: failedIndices });
+    }
+    const merged = mergeScans(DAILY_INDICES, run.scans);
+    const allStage2 = merged.stage2 as Stage2Row[];
+    const scannedPrices = merged.prices;
     console.log(`[stage2-daily] total Stage 2 stocks found: ${allStage2.length}`);
 
     // A manual refresh stops here: only today's Stage 2 list was updated
@@ -390,7 +406,7 @@ Deno.serve(async (req) => {
 
     // ── 2. Public stock pages (every stock, any stage) ───────────────────────
     try {
-      const pages = await saveStockPages(supabase, today);
+      const pages = await saveStockPages(supabase, today, merged.pages);
       console.log(`[stage2-daily] stock pages: ${pages.saved} saved, ${pages.changed} stage changes${pages.error ? `, error ${pages.error}` : ''}`);
     } catch (e) {
       console.error('[stage2-daily] stock pages failed:', e);
@@ -411,11 +427,9 @@ Deno.serve(async (req) => {
       ? await supabase.from('stage2_snapshots').select('symbol, name, index_id').eq('scan_date', prevDate)
       : { data: [] as { symbol: string; name: string; index_id: string }[] };
 
-    const todaySet     = new Set(allStage2.map(r => `${r.index_id}:${r.symbol}`));
-    const yesterdaySet = new Set((yesterdayRows ?? []).map((r: { symbol: string; index_id: string }) => `${r.index_id}:${r.symbol}`));
-
-    const newEntries = allStage2.filter(r => !yesterdaySet.has(`${r.index_id}:${r.symbol}`));
-    const exits      = (yesterdayRows ?? []).filter((r: { symbol: string; index_id: string }) => !todaySet.has(`${r.index_id}:${r.symbol}`));
+    const { newEntries, exits } = diffScans(
+      allStage2, (yesterdayRows ?? []) as { symbol: string; name: string; index_id: string }[], run.scans.keys(),
+    );
 
     console.log(`[stage2-daily] new=${newEntries.length} exits=${exits.length} prev=${prevDate}`);
 
@@ -477,8 +491,11 @@ Deno.serve(async (req) => {
     if (scannedPrices.size === 0) problems.push('no se obtuvo ningún precio (¿proveedor de datos caído?)');
     if (track && typeof track === 'object' && 'error' in track) problems.push(`track record: ${(track as { error: string }).error}`);
     if (telegram.startsWith('failed')) problems.push(`canal de Telegram: ${telegram}`);
-    if (problems.length) await notifyAdmin(`⚠️ <b>Alpha Stage · escaneo diario ${today}</b>\n${problems.join('\n')}`);
+    // A track record that failed (a passing database error) is tried again by the next batch
+    const retry = !lastBatch && !!track && typeof track === 'object' && 'error' in track;
+    if (problems.length && !retry) await notifyAdmin(`⚠️ <b>Alpha Stage · escaneo diario ${today}</b>\n${problems.join('\n')}`);
 
+    if (!retry) await finishRun(supabase, today);
     return jsonResponse({
       ok:          true,
       date:        today,

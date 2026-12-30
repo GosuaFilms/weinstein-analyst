@@ -105,10 +105,18 @@ async function tdGet(path: string, params: Record<string, string>): Promise<any>
   }
 }
 
-/** Company sector and industry (Twelve Data profile), cached 30 days. */
+/** Days a profile is kept: 30 to 89, fixed per stock. A profile costs 10 credits, and with the
+ *  same 30 days for all, some 260 expired together and cut the scan of 2026-12-28. */
+export function profileDays(key: string): number {
+  let h = 0;
+  for (const c of key) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return 30 + (h % 60);
+}
+
+/** Company sector and industry (Twelve Data profile), cached 30 to 89 days. */
 export async function getProfile(ref: TdRef): Promise<{ sector: string | null; industry: string | null }> {
   const key = `p:${refKey(ref)}`;
-  const cached = await cacheGet<{ sector: string | null; industry: string | null }>(key, 30 * 24 * 60);
+  const cached = await cacheGet<{ sector: string | null; industry: string | null }>(key, profileDays(key) * 24 * 60);
   if (cached) return cached;
   const body = await tdGet('profile', tdParams(ref));
   if (body?.status === 'error' || body?.code) throw new Error(`perfil de ${ref.symbol}: ${body?.message ?? 'sin datos'}`);
@@ -129,6 +137,10 @@ const NAME_ALIASES: Record<string, string> = {
   google: 'GOOGL', facebook: 'META', 'coca cola': 'KO', mcdonalds: 'MCD',
 };
 
+// Listings the provider labels with another company's name (checked 2026-12-30: it calls
+// London's BA "The Boeing Company", but the prices are BAE Systems')
+const NAME_FIXES: Record<string, string> = { 'BA@XLON': 'BAE Systems plc' };
+
 // Markets searched by company name, in tie-break order (the app's users are Spanish)
 const NAME_MARKETS = ['XMAD', 'US', 'XETR', 'XPAR', 'XAMS', 'XBRU', 'XLON'];
 
@@ -143,7 +155,7 @@ type DirEntry = [symbol: string, name: string, market: string];
 /** Listed stocks of the searchable markets, refreshed weekly (a few credits a week). */
 async function stockDirectory(): Promise<DirEntry[]> {
   const cached = await cacheGet<DirEntry[]>('dir:v1', 7 * 24 * 60);
-  if (cached) return cached;
+  if (cached) return fixDirectory(cached);
   const entries: DirEntry[] = [];
   for (const market of NAME_MARKETS) {
     const body = await tdGet('stocks', market === 'US' ? { country: 'United States' } : { mic_code: market })
@@ -154,8 +166,10 @@ async function stockDirectory(): Promise<DirEntry[]> {
     }
   }
   if (entries.length) await cachePut('dir:v1', entries);
-  return entries;
+  return fixDirectory(entries);
 }
+const fixDirectory = (entries: DirEntry[]): DirEntry[] =>
+  entries.map(([symbol, name, market]) => [symbol, NAME_FIXES[`${symbol}@${market}`] ?? name, market]);
 
 /** Company name or unknown ticker → candidate listings, best first. */
 async function searchTdRef(query: string): Promise<Array<{ ref: TdRef; ticker: string }>> {
@@ -233,6 +247,11 @@ export interface WeeklyBars {
 
 async function getName(ref: TdRef): Promise<string | null> {
   const key = `n:${refKey(ref)}`;
+  const fixed = NAME_FIXES[refKey(ref)];
+  if (fixed) {
+    await cachePut(key, { name: fixed }); // the other functions read this shared name
+    return fixed;
+  }
   const cached = await cacheGet<{ name: string | null }>(key, 30 * 24 * 60);
   if (cached) return cached.name;
   if (ref.symbol.includes('/')) return ref.symbol;
@@ -250,7 +269,7 @@ async function getName(ref: TdRef): Promise<string | null> {
 export async function getWeeklyBars(ref: TdRef, maxAgeMin = 30): Promise<WeeklyBars> {
   const key = `w:${refKey(ref)}`;
   const cached = await cacheGet<WeeklyBars>(key, maxAgeMin);
-  if (cached) return cached;
+  if (cached) return { ...cached, name: NAME_FIXES[refKey(ref)] ?? cached.name };
 
   const body = await tdGet('time_series', { ...tdParams(ref), interval: '1week', outputsize: String(WEEKS) });
   if (body?.status !== 'ok' || !body.values?.length) {
@@ -299,7 +318,9 @@ export async function getDailyCloses(ref: TdRef, outputsize = 90): Promise<Recor
 
 async function getQuote(ref: TdRef): Promise<TDQuote | null> {
   const q = await tdGet('quote', tdParams(ref)).catch(() => null) as TDQuote | null;
-  return q && q.status !== 'error' && q.close ? q : null;
+  if (!q || q.status === 'error' || !q.close) return null;
+  const fixed = NAME_FIXES[refKey(ref)];
+  return fixed ? { ...q, name: fixed } : q;
 }
 
 function num(v: string | number | undefined | null): number {

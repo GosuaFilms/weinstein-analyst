@@ -226,7 +226,6 @@ const SECTIONS: Section[] = [
             'Todas las entradas y salidas Stage 2 históricas',
             'Rentabilidad de cada operación',
             'Rentabilidad total acumulada',
-            'Comparativa vs Buy & Hold',
             'Máximo drawdown',
             'Objetivos de precio T1, T2 y T3',
           ].map(item => (
